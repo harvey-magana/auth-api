@@ -21,7 +21,11 @@ router.post('/login', validate.loginValidation, authController.login);
 /********* CHECK TOKEN *********/
 /*******************************/
 
-router.get('/check_token', authController.checkToken);
+router.get(
+  '/check_token',
+  checkToken.verifyToken,
+  authController.checkToken
+);
 
 /*******************************/
 /******** REFRESH TOKEN ********/
@@ -33,6 +37,10 @@ router.post('/refresh_token', authController.refresh);
 /******** USER LOGOUT ********/
 /*****************************/
 
-router.delete('/logout', isLoggedIn.isLoggedOut, authController.logout);
+router.delete(
+  '/logout',
+  checkToken.verifyToken,
+  authController.logout
+);
 
 module.exports = router;
