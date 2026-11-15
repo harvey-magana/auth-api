@@ -1,7 +1,6 @@
 const express = require('express');
 const authController = require('../controllers/authController');
 const validate = require('../middleware/validate');
-const isLoggedIn = require('../middleware/isLoggedIn'); // to be removed 
 const checkToken = require('../utils/utils.tokens'); // added to replace isLoggedIn middleware
 
 const router = express.Router();
