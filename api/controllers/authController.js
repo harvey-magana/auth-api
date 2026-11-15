@@ -1,11 +1,17 @@
 require('dotenv').config();
 const Users = require('../models/usersModel');
-const jwt = require('jsonwebtoken'); // to be removed 
-const jwt_decode = require('jwt-decode'); // to be removed 
 const bcryptjs = require('bcryptjs');
 const { generateAccessToken, generateRefreshToken } = require('../utils/utils.tokens');
+const crypto = require('crypto');
+const AuthSessions = require('../models/authSessionsModel');
 
-const tokenList = {}; // to be removed 
+const {
+  generateAccessToken,
+  generateRefreshToken,
+  verifyRefreshToken
+} = require('../utils/utils.tokens');
+
+const REFRESH_TTL_MS = 24 * 60 * 60 * 1000;
 
 // new register function start
 
