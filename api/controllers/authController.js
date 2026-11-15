@@ -1,9 +1,9 @@
 require('dotenv').config();
-const Users = require('../models/usersModel');
-const bcryptjs = require('bcryptjs');
-const { generateAccessToken, generateRefreshToken } = require('../utils/utils.tokens');
+
 const crypto = require('crypto');
+const Users = require('../models/usersModel');
 const AuthSessions = require('../models/authSessionsModel');
+const bcryptjs = require('bcryptjs');
 
 const {
   generateAccessToken,
