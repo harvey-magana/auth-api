@@ -368,3 +368,101 @@ describe('role administration', () => {
     expect(staleAdminToken.status).toBe(403);
   });
 });
+
+// new test case that tests the entire token lifecycle through Express
+describe('token lifecycle', () => {
+  it('verifies, rotates and revokes authentication tokens', async () => {
+    const agent = request.agent(server);
+    const csrfToken = await getCsrfToken(agent);
+
+    const login = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        username: userPayload.username,
+        password: userPayload.password
+      });
+
+    expect(login.status).toBe(201);
+
+    const originalAccess = login.body.data.token;
+    const originalRefresh = login.body.data.refreshToken;
+
+    // A valid access token passes signature verification.
+    const validCheck = await agent
+      .get('/api/auth/check_token')
+      .set('Authorization', `Bearer ${originalAccess}`);
+
+    expect(validCheck.status).toBe(200);
+
+    // A refresh token cannot authenticate API requests.
+    const wrongPurpose = await agent
+      .get('/api/users')
+      .set('Authorization', `Bearer ${originalRefresh}`);
+
+    expect(wrongPurpose.status).toBe(401);
+
+    // Refreshing issues a replacement token pair.
+    const refreshed = await agent
+      .post('/api/auth/refresh_token')
+      .set('X-CSRF-Token', csrfToken)
+      .send({ refreshToken: originalRefresh });
+
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.token).toBeDefined();
+    expect(refreshed.body.refreshToken).toBeDefined();
+    expect(refreshed.body.refreshToken).not.toBe(originalRefresh);
+
+    // The old refresh token cannot be reused.
+    const replay = await agent
+      .post('/api/auth/refresh_token')
+      .set('X-CSRF-Token', csrfToken)
+      .send({ refreshToken: originalRefresh });
+
+    expect(replay.status).toBe(401);
+
+    // The replacement access token works.
+    const activeAccess = await agent
+      .get('/api/users')
+      .set(
+        'Authorization',
+        `Bearer ${refreshed.body.token}`
+      );
+
+    expect(activeAccess.status).toBe(200);
+
+    // Logout revokes the database-backed session.
+    const logout = await agent
+      .delete('/api/auth/logout')
+      .set('X-CSRF-Token', csrfToken)
+      .set(
+        'Authorization',
+        `Bearer ${refreshed.body.token}`
+      );
+
+    expect(logout.status).toBe(200);
+
+    // The access token is now rejected.
+    const revokedAccess = await agent
+      .get('/api/users')
+      .set(
+        'Authorization',
+        `Bearer ${refreshed.body.token}`
+      );
+
+    expect(revokedAccess.status).toBe(401);
+
+    // Obtain a new CSRF token after destroying the session.
+    const newCsrfToken = await getCsrfToken(agent);
+
+    // The last refresh token is also rejected.
+    const revokedRefresh = await agent
+      .post('/api/auth/refresh_token')
+      .set('X-CSRF-Token', newCsrfToken)
+      .send({
+        refreshToken: refreshed.body.refreshToken
+      });
+
+    expect(revokedRefresh.status).toBe(401);
+  });
+});
