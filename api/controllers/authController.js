@@ -94,31 +94,66 @@ exports.login = async (req, res, next) => {
     return next(error);
   }
 };
-// to be replaced 
+
+// updated refreshtoken function
 exports.refresh = async (req, res, next) => {
-	try {
-		const postData = req.body;
-		
-		if ((postData.refreshToken) && (postData.refreshToken in tokenList)) {
-			const user = {
-				username: postData.username,
-				email: postData.email
-			};
+  const refreshToken = req.body?.refreshToken;
 
-			const token = jwt.sign(user, process.env.ACCESS_TOKEN_SECRET, { expiresIn: '5h' });
-			const response = {
-				token: token
-			};
+  if (typeof refreshToken !== 'string' || !refreshToken) {
+    return res.status(401).json({
+      message: 'Valid refresh token required'
+    });
+  }
 
-			tokenList[postData.refreshToken].token = token; 
-			res.status(201).json(response);
-		}
+  let decoded;
 
-		next();
-	} catch (error) {
-		res.status(500).json(error.message);
-	}
+  try {
+    decoded = verifyRefreshToken(refreshToken);
+  } catch (error) {
+    return res.status(401).json({
+      message: 'Invalid or expired refresh token'
+    });
+  }
+
+  try {
+    const [user] = await Users.findById(decoded.id);
+
+    if (!user) {
+      return res.status(401).json({
+        message: 'Refresh token is no longer valid'
+      });
+    }
+
+    const newRefreshToken = generateRefreshToken(
+      user,
+      decoded.sid
+    );
+
+    const rotated = await AuthSessions.rotate({
+      id: decoded.sid,
+      userId: decoded.id,
+      oldRefreshToken: refreshToken,
+      newRefreshToken,
+      expiresAt: Date.now() + REFRESH_TTL_MS
+    });
+
+    if (!rotated) {
+      return res.status(401).json({
+        message: 'Refresh token has expired, been revoked or already used'
+      });
+    }
+
+    const token = generateAccessToken(user, decoded.sid);
+
+    return res.status(200).json({
+      token,
+      refreshToken: newRefreshToken
+    });
+  } catch (error) {
+    return next(error);
+  }
 };
+
 // to be replaced 
 exports.checkToken = async (req, res, next) => {
 	const token = req.headers['authorization'].split(' ')[1];
