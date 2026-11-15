@@ -48,54 +48,51 @@ exports.register = async (req, res, next) => {
   }
 };
 
-// new register function end
-// to be replaced
+// updated login function 
 exports.login = async (req, res, next) => {
-	try {
-		const { username, password } = req.body;
+  try {
+    const { username, password } = req.body;
 
-		const user = await Users.findOne({ username: username });
-		
-		if(!user) {
-			return res.status(404).json({
-				message: 'User not found.'
-			});
-		}
-		
-		if (user && bcryptjs.compareSync(password, user[0].password)) {
-			let sessionData = req.session;
-			if(!req.session.isLoggedIn) {
-				req.session.isLoggedIn = true;
-				req.session.user = user;
-				req.session.verified = null;
-			}
-			req.session = sessionData;
+    const user = await Users.findOne({ username }).first();
 
-			const accessToken = generateAccessToken(user[0]);
-			const refreshToken = generateRefreshToken(user[0]);
+    if (!user || !(await bcryptjs.compare(password, user.password))) {
+      return res.status(401).json({
+        message: 'Invalid username or password.'
+      });
+    }
 
-			const response = {
-				id: user[0].id,
-				loggedIn: sessionData.isLoggedIn,
-				username: user[0].username,
-				role: user[0].role,
-				token: accessToken,
-				refreshToken: refreshToken
-			};
+    const sessionId = crypto.randomUUID();
+    const token = generateAccessToken(user, sessionId);
+    const refreshToken = generateRefreshToken(user, sessionId);
 
-			tokenList[refreshToken] = response;
-			
-			res.status(201).json({ data: response });
+    await AuthSessions.create({
+      id: sessionId,
+      userId: user.id,
+      refreshToken,
+      expiresAt: Date.now() + REFRESH_TTL_MS
+    });
 
-		} else {
-			res.status(401).json({
-				message: 'Invalid password.'
-			});
-		}
+    req.session.isLoggedIn = true;
+    req.session.user = {
+      id: user.id,
+      username: user.username,
+      role: user.role
+    };
+    req.session.verified = null;
 
-	} catch (error) {
-		next(error.message);
-	}
+    return res.status(201).json({
+      data: {
+        id: user.id,
+        loggedIn: true,
+        username: user.username,
+        role: user.role,
+        token,
+        refreshToken
+      }
+    });
+  } catch (error) {
+    return next(error);
+  }
 };
 // to be replaced 
 exports.refresh = async (req, res, next) => {
