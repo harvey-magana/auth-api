@@ -49,8 +49,7 @@ exports.register = async (req, res, next) => {
 };
 
 // new register function end
-
-
+// to be replaced
 exports.login = async (req, res, next) => {
 	try {
 		const { username, password } = req.body;
@@ -98,7 +97,7 @@ exports.login = async (req, res, next) => {
 		next(error.message);
 	}
 };
-
+// to be replaced 
 exports.refresh = async (req, res, next) => {
 	try {
 		const postData = req.body;
@@ -123,7 +122,7 @@ exports.refresh = async (req, res, next) => {
 		res.status(500).json(error.message);
 	}
 };
-
+// to be replaced 
 exports.checkToken = async (req, res, next) => {
 	const token = req.headers['authorization'].split(' ')[1];
 	try {
@@ -146,7 +145,7 @@ exports.checkToken = async (req, res, next) => {
 		return next();
 	}
 };
-
+// to be replaced 
 exports.logout = async (req, res, next) => {
 	let sessionData = req.session;
 	try {
