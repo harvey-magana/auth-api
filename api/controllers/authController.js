@@ -154,29 +154,15 @@ exports.refresh = async (req, res, next) => {
   }
 };
 
-// to be replaced 
-exports.checkToken = async (req, res, next) => {
-	const token = req.headers['authorization'].split(' ')[1];
-	try {
-		if (token) {
-			const decoded = await jwt_decode(token);
-
-			if ((decoded.exp * 1000) < Date.now()) {
-				res.status(200).json({
-					token_expiration: decoded.exp, 
-					token_issue: decoded.iat
-				});
-				next();
-			} else {
-				res.status(200).json({
-					message: 'Token still valid'
-				});
-			}
-		}
-	} catch (error) {
-		return next();
-	}
+// updated checkToken function
+exports.checkToken = (req, res) => {
+  return res.status(200).json({
+    message: 'Token still valid',
+    token_expiration: req.user.exp,
+    token_issue: req.user.iat
+  });
 };
+
 // to be replaced 
 exports.logout = async (req, res, next) => {
 	let sessionData = req.session;
