@@ -466,3 +466,140 @@ describe('token lifecycle', () => {
     expect(revokedRefresh.status).toBe(401);
   });
 });
+
+// added to test 
+
+describe('post and comment ownership', () => {
+  it('prevents forged authorship and cross-user mutations', async () => {
+    const password = 'password123';
+    const hash = await bcryptjs.hash(password, 10);
+
+    await db('users').insert([
+      {
+        username: 'phase5_owner',
+        email: 'phase5_owner@example.com',
+        password: hash,
+        role: 'reader'
+      },
+      {
+        username: 'phase5_other',
+        email: 'phase5_other@example.com',
+        password: hash,
+        role: 'reader'
+      }
+    ]);
+
+    const owner = await db('users')
+      .where({ username: 'phase5_owner' }).first();
+    const other = await db('users')
+      .where({ username: 'phase5_other' }).first();
+
+    async function authenticate(username) {
+      const agent = request.agent(server);
+      const csrf = await getCsrfToken(agent);
+
+      const login = await agent
+        .post('/api/auth/login')
+        .set('X-CSRF-Token', csrf)
+        .send({ username, password });
+
+      expect(login.status).toBe(201);
+
+      return { agent, csrf, token: login.body.data.token };
+    }
+
+    const a = await authenticate(owner.username);
+    const b = await authenticate(other.username);
+
+    const post = await a.agent
+      .post(`/api/posts/${owner.id}`)
+      .set('Authorization', `Bearer ${a.token}`)
+      .set('X-CSRF-Token', a.csrf)
+      .send({
+        post_title: 'Ownership test',
+        post_body: 'Original content',
+        user_id: other.id
+      });
+
+    expect(post.status).toBe(201);
+    expect(post.body.post.user_id).toBe(owner.id);
+
+    const postId = post.body.post.id;
+
+    const forgedCreate = await b.agent
+      .post(`/api/posts/${owner.id}`)
+      .set('Authorization', `Bearer ${b.token}`)
+      .set('X-CSRF-Token', b.csrf)
+      .send({
+        post_title: 'Forged post',
+        post_body: 'Not allowed'
+      });
+
+    expect(forgedCreate.status).toBe(403);
+
+    const forgedUpdate = await b.agent
+      .put(`/api/posts/${postId}`)
+      .set('Authorization', `Bearer ${b.token}`)
+      .set('X-CSRF-Token', b.csrf)
+      .send({
+        post_title: 'Unauthorized',
+        post_body: 'Changed content',
+        user_id: other.id
+      });
+
+    expect(forgedUpdate.status).toBe(403);
+
+    const forgedDelete = await b.agent
+      .delete(`/api/posts/${postId}`)
+      .set('Authorization', `Bearer ${b.token}`)
+      .set('X-CSRF-Token', b.csrf)
+      .send({ user_id: other.id });
+
+    expect(forgedDelete.status).toBe(403);
+
+    const comment = await a.agent
+      .post(`/api/comments/${owner.id}`)
+      .set('Authorization', `Bearer ${a.token}`)
+      .set('X-CSRF-Token', a.csrf)
+      .send({
+        post_id: postId,
+        body: 'Original comment',
+        user_id: other.id
+      });
+
+    expect(comment.status).toBe(201);
+    expect(comment.body.user_id).toBe(owner.id);
+
+    const commentId = comment.body.id;
+
+    const forgedCommentUpdate = await b.agent
+      .put(`/api/comments/${commentId}`)
+      .set('Authorization', `Bearer ${b.token}`)
+      .set('X-CSRF-Token', b.csrf)
+      .send({
+        body: 'Unauthorized change',
+        user_id: other.id
+      });
+
+    expect(forgedCommentUpdate.status).toBe(403);
+
+    const forgedCommentDelete = await b.agent
+      .delete(`/api/comments/${commentId}`)
+      .set('Authorization', `Bearer ${b.token}`)
+      .set('X-CSRF-Token', b.csrf)
+      .send({ user_id: other.id });
+
+    expect(forgedCommentDelete.status).toBe(403);
+
+    const savedPost = await db('posts')
+      .where({ id: postId }).first();
+
+    const savedComment = await db('comments')
+      .where({ id: commentId }).first();
+
+    expect(savedPost.user_id).toBe(owner.id);
+    expect(savedPost.post_title).toBe('Ownership test');
+    expect(savedComment.user_id).toBe(owner.id);
+    expect(savedComment.body).toBe('Original comment');
+  });
+});
