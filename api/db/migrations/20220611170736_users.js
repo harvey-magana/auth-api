@@ -7,7 +7,7 @@
 	await knex.schema.hasTable('users').then(function(exists) {
 		if(!exists) {
 			return knex.schema.createTable('users', (table) => {
-				table.increments('id', 6).primary();
+				table.increments('id');
 				table.string('username', 100).notNullable().unique();
 				table.string('email', 100).notNullable().unique();
 				table.string('password', 100).notNullable();
