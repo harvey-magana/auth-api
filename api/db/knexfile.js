@@ -36,11 +36,18 @@ module.exports = {
   testing: {
     client: 'sqlite3',
     connection: {
-      filename: path.join(__dirname, 'testing.db3'),
+      filename: path.join(__dirname, 'testing.db3')
     },
     useNullAsDefault: true,
+    pool: {
+      afterCreate(connection, done) {
+        connection.run('PRAGMA foreign_keys = ON', (error) => {
+          done(error, connection);
+        });
+      }
+    },
     migrations,
-    seeds,
+    seeds
   },
 
   production: {

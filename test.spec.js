@@ -2,6 +2,7 @@ const server = require('./api/server');
 const request = require('supertest');
 const db = require('./api/db/dbConfig');
 const bcryptjs = require('bcryptjs');
+const Comments = require('./api/models/commentsModel');
 
 const userPayload = {
 	username: 'herman',
@@ -142,12 +143,12 @@ describe('users', () => {
 			.send({ email: 'herman@yahoo.zz' });
 
 		expect(response.status).toBe(201);
-		// recommended improvements 
+		// recommended improvements
 		expect(response.body.data).not.toHaveProperty('password');
 		expect(response.body.data).not.toHaveProperty('image_path');
 	});
 
-	// recommended improvement: jwt and 403 
+	// recommended improvement: jwt and 403
 	it('does not expose sensitive fields in a user profile', async () => {
 		const agent = request.agent(server);
 		const csrfToken = await getCsrfToken(agent);
@@ -230,7 +231,7 @@ describe('comments', () => {
 	});
 });
 
-// recommended improvement 
+// recommended improvement
 
 describe('role administration', () => {
   it('enforces administrator-only role transitions', async () => {
@@ -467,7 +468,7 @@ describe('token lifecycle', () => {
   });
 });
 
-// added to test 
+// added to test
 
 describe('post and comment ownership', () => {
   it('prevents forged authorship and cross-user mutations', async () => {
@@ -758,15 +759,7 @@ describe('profile authorization', () => {
     );
     expect(adminDelete.status).toBe(403);
 
-    // Editors can delete an ordinary account.
-    /* temporarily disabled because the delete route is not yet implemented
-    const editorDelete = await send(
-      editorAuth, 'delete', `/api/users/${other.id}`
-    );
-    expect(editorDelete.status).toBe(200);
-    */
-
-    // added temporarily for testing purposes, since the delete route is not yet implemented
+    // added to replace previous editorDelete function
     const editorDelete = await send(
       editorAuth, 'delete', `/api/users/${other.id}`
     );
@@ -785,5 +778,283 @@ describe('profile authorization', () => {
     expect(savedAdmin).toBeDefined();
     expect(savedAdmin.role).toBe('admin');
     expect(savedAdmin.email).toBe('phase5b_admin@example.com');
+  });
+});
+
+
+describe('related comment queries', () => {
+  it('returns comments by author with correct post details', async () => {
+    const author = await db('users')
+      .where({ username: userPayload.username })
+      .first();
+
+    expect(author).toBeDefined();
+
+    // Create a second post to distinguish post ownership
+    // from comment authorship.
+    await db('posts').insert({
+      id: 910003,
+      user_id: author.id,
+      post_title: 'Related query fixture',
+      post_body: 'Another post'
+    });
+
+    await db('comments').insert([
+      {
+        id: 910001,
+        user_id: author.id,
+        post_id: 200,
+        body: 'Comment on the seeded post'
+      },
+      {
+        id: 910002,
+        user_id: 300,
+        post_id: 910003,
+        body: 'Seeded user comments on another post'
+      }
+    ]);
+
+    const agent = request.agent(server);
+    const csrfToken = await getCsrfToken(agent);
+
+    const login = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrfToken)
+      .send({
+        username: userPayload.username,
+        password: userPayload.password
+      });
+
+    expect(login.status).toBe(201);
+
+    const token = login.body.data.token;
+
+    const ownComments = await agent
+      .get(`/api/post_comment/${author.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(ownComments.status).toBe(200);
+    expect(ownComments.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 910001,
+          user_id: author.id,
+          post_id: 200,
+          post_title: 'Node is awesome'
+        })
+      ])
+    );
+
+    expect(
+      ownComments.body.some(comment => comment.id === 910002)
+    ).toBe(false);
+
+    // The seeded user authored comments on two posts,
+    // including a post belonging to another user.
+    const seededComments = await agent
+      .get('/api/post_comment/300')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(seededComments.status).toBe(200);
+
+    const ids = seededComments.body.map(comment => comment.id);
+
+    expect(ids).toContain(100);
+    expect(ids).toContain(910002);
+
+    // Reject invalid identifiers.
+    const invalid = await agent
+      .get('/api/post_comment/invalid')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(invalid.status).toBe(400);
+
+    // Authentication is mandatory.
+    const unauthenticated = await request(server)
+      .get('/api/post_comment/300');
+
+    expect(unauthenticated.status).toBe(401);
+
+    // Verify the corrected joined comment-detail query.
+    const detail = await Comments.findCommentById(910001);
+
+    expect(detail).toEqual(
+      expect.objectContaining({
+        id: 910001,
+        user_id: author.id,
+        post_id: 200,
+        post: 'Node is awesome'
+      })
+    );
+  });
+});
+
+
+describe('related user-post queries', () => {
+  it('joins comments to their posts without leaking user data', async () => {
+    const author = await db('users')
+      .where({ username: userPayload.username })
+      .first();
+
+    expect(author).toBeDefined();
+
+    await db('posts').insert([
+      {
+        id: 910010,
+        user_id: author.id,
+        post_title: 'Author post with comment',
+        post_body: 'Post content'
+      },
+      {
+        id: 910011,
+        user_id: author.id,
+        post_title: 'Author post without comment',
+        post_body: 'Another post'
+      },
+      {
+        id: 910012,
+        user_id: 300,
+        post_title: 'Another user post',
+        post_body: 'Different author'
+      }
+    ]);
+
+    await db('comments').insert([
+      {
+        id: 910013,
+        post_id: 910010,
+        user_id: 300,
+        body: 'Comment from another user'
+      },
+      {
+        id: 910014,
+        post_id: 910012,
+        user_id: author.id,
+        body: 'Author comments on someone else post'
+      }
+    ]);
+
+    const agent = request.agent(server);
+    const csrf = await getCsrfToken(agent);
+
+    const login = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrf)
+      .send({
+        username: userPayload.username,
+        password: userPayload.password
+      });
+
+    expect(login.status).toBe(201);
+
+    const token = login.body.data.token;
+
+    const response = await agent
+      .get(`/api/user_post/${author.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(response.status).toBe(200);
+
+    expect(response.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 910010,
+          user_id: author.id,
+          comment_id: 910013,
+          comment_author_id: 300,
+          body: 'Comment from another user'
+        }),
+        expect.objectContaining({
+          id: 910011,
+          user_id: author.id,
+          comment_id: null
+        })
+      ])
+    );
+
+    // A comment written by the author on someone else's
+    // post must not cause that post to appear here.
+    expect(
+      response.body.some(row => row.id === 910012)
+    ).toBe(false);
+
+    // The query must not expose internal user fields.
+    for (const row of response.body) {
+      expect(row).not.toHaveProperty('image_path');
+      expect(row).not.toHaveProperty('password');
+      expect(row.user_id).toBe(author.id);
+    }
+
+    // Confirm the other user's post is associated with
+    // the correct comment, regardless of comment author.
+    const otherPosts = await agent
+      .get('/api/user_post/300')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(otherPosts.status).toBe(200);
+
+    expect(otherPosts.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 910012,
+          comment_id: 910014,
+          comment_author_id: author.id
+        })
+      ])
+    );
+
+    const invalid = await agent
+      .get('/api/user_post/invalid')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(invalid.status).toBe(400);
+
+    const unauthenticated = await request(server)
+      .get(`/api/user_post/${author.id}`);
+
+    expect(unauthenticated.status).toBe(401);
+  });
+});
+
+
+describe('comment foreign key integrity', () => {
+  it('rejects orphaned comments and cascades post deletion', async () => {
+    const postId = 920020;
+    const commentId = 920021;
+
+    await db('posts').insert({
+      id: postId,
+      user_id: 300,
+      post_title: 'Foreign key test',
+      post_body: 'Post with a comment'
+    });
+
+    await db('comments').insert({
+      id: commentId,
+      user_id: 300,
+      post_id: postId,
+      body: 'This comment belongs to the test post'
+    });
+
+    // The database must reject a nonexistent post.
+    await expect(
+      db('comments').insert({
+        id: 920022,
+        user_id: 300,
+        post_id: 99999999,
+        body: 'Orphaned comment attempt'
+      })
+    ).rejects.toThrow();
+
+    // Deleting the parent should cascade to its comments.
+    await db('posts')
+      .where({ id: postId })
+      .del();
+
+    const deletedComment = await db('comments')
+      .where({ id: commentId })
+      .first();
+
+    expect(deletedComment).toBeUndefined();
   });
 });

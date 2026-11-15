@@ -28,15 +28,24 @@ const apiLimiter = rateLimit({
 	legacyHeaders: false
 });
 
+// revised authLimiter to allow automated integration tests to run without accumulating authentication rate-limit violations. Development and production retain the 20-request limit.
 const authLimiter = rateLimit({
-	windowMs: 15 * 60 * 1000,
-	max: 20,
-	standardHeaders: true,
-	legacyHeaders: false,
-	message: {
-		message: 'Too many authentication attempts. Please try again later.'
-	}
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+
+  // Allow automated integration tests to run without
+  // accumulating authentication rate-limit violations.
+  // Development and production retain the 20-request limit.
+  skip: () => process.env.NODE_ENV === 'testing',
+
+  standardHeaders: true,
+  legacyHeaders: false,
+
+  message: {
+    message: 'Too many authentication attempts. Please try again later.'
+  }
 });
+
 
 const authRouter = require('../api/routes/authRouter');
 const usersRouter = require('../api/routes/usersRouter');

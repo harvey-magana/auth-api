@@ -1,19 +1,40 @@
+
 const postComment = require('../models/postCommentModel');
 const { roles } = require('../utils/roles');
 
 exports.getPostComments = async (req, res, next) => {
-	try {
-		const { id } = req.params; // id is user_id
-		const data = req.user;
+  try {
+    const rawId = req.params.id;
 
-		const permission = (data.id === id && roles.can(data.role).readOwn('comment').granted) ? roles.can(data.role).readOwn('comment') : roles.can(data.role).readAny('comment');
+    if (!/^[1-9]\d*$/.test(rawId)) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
 
-		if(permission.granted) {
-			const postCom = await postComment.findPostComments(id);
-			return res.status(200).json(postCom);
-		}
+    const userId = Number(rawId);
 
-	} catch (error) {
-		next(error.message);
-	}
+    if (!Number.isSafeInteger(userId)) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
+
+    const role = req.user?.role;
+
+    if (
+      !['reader', 'moderator', 'editor', 'admin'].includes(role) ||
+      !roles.can(role).readAny('comment').granted
+    ) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    const comments = await postComment.findPostComments(userId);
+
+    return res.status(200).json(comments);
+  } catch (error) {
+    return next(error);
+  }
 };

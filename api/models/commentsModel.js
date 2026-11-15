@@ -39,7 +39,17 @@ async function remove(id) {
 	return removeComment;
 }
 
+// revised function
 async function findCommentById(id) {
-	return await db('comments').join('posts', 'posts.id', 'post_id').select('comments.*', 'title as post')
-		.where('commments.id', id);
+  return db('comments as c')
+    .leftJoin('posts as p', 'p.id', 'c.post_id')
+    .select(
+      'c.id',
+      'c.body',
+      'c.user_id',
+      'c.post_id',
+      'p.post_title as post'
+    )
+    .where('c.id', id)
+    .first();
 }
