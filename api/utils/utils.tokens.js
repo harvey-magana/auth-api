@@ -1,3 +1,4 @@
+// This entire file is about to be completly refactored. The new implementation will use a more secure approach to handle refresh tokens, including rotating them and storing them in the database with proper expiration and revocation handling.
 require('dotenv').config();
 const jwt = require('jsonwebtoken');
 const fs = require('fs');
