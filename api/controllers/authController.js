@@ -1,11 +1,11 @@
 require('dotenv').config();
 const Users = require('../models/usersModel');
-const jwt = require('jsonwebtoken');
-const jwt_decode = require('jwt-decode');
+const jwt = require('jsonwebtoken'); // to be removed 
+const jwt_decode = require('jwt-decode'); // to be removed 
 const bcryptjs = require('bcryptjs');
 const { generateAccessToken, generateRefreshToken } = require('../utils/utils.tokens');
 
-const tokenList = {};
+const tokenList = {}; // to be removed 
 
 // new register function start
 
