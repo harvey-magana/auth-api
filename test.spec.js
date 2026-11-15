@@ -603,3 +603,187 @@ describe('post and comment ownership', () => {
     expect(savedComment.body).toBe('Original comment');
   });
 });
+
+
+describe('profile authorization', () => {
+  it('enforces profile ownership and protects privileged accounts', async () => {
+    const password = 'password123';
+    const hash = await bcryptjs.hash(password, 10);
+
+    await db('users').insert([
+      {
+        username: 'phase5b_reader',
+        email: 'phase5b_reader@example.com',
+        password: hash,
+        role: 'reader'
+      },
+      {
+        username: 'phase5b_other',
+        email: 'phase5b_other@example.com',
+        password: hash,
+        role: 'reader'
+      },
+      {
+        username: 'phase5b_editor',
+        email: 'phase5b_editor@example.com',
+        password: hash,
+        role: 'editor'
+      },
+      {
+        username: 'phase5b_admin',
+        email: 'phase5b_admin@example.com',
+        password: hash,
+        role: 'admin'
+      }
+    ]);
+
+    const getUser = username =>
+      db('users').where({ username }).first();
+
+    const reader = await getUser('phase5b_reader');
+    const other = await getUser('phase5b_other');
+    const admin = await getUser('phase5b_admin');
+
+    async function authenticate(username) {
+      const agent = request.agent(server);
+      const csrf = await getCsrfToken(agent);
+
+      const response = await agent
+        .post('/api/auth/login')
+        .set('X-CSRF-Token', csrf)
+        .send({ username, password });
+
+      expect(response.status).toBe(201);
+
+      return {
+        agent,
+        csrf,
+        token: response.body.data.token
+      };
+    }
+
+    const readerAuth = await authenticate('phase5b_reader');
+    const editorAuth = await authenticate('phase5b_editor');
+
+    const send = (auth, method, url, body) => {
+      let operation = auth.agent[method](url)
+        .set('Authorization', `Bearer ${auth.token}`)
+        .set('X-CSRF-Token', auth.csrf);
+
+      if (body !== undefined) {
+        operation = operation.send(body);
+      }
+
+      return operation;
+    };
+
+    // Reading one's own profile is allowed.
+    const ownProfile = await send(
+      readerAuth, 'get', `/api/users/${reader.id}`
+    );
+    expect(ownProfile.status).toBe(200);
+    expect(ownProfile.body.data).not.toHaveProperty('password');
+
+    // A reader cannot access another user's private profile.
+    const otherProfile = await send(
+      readerAuth, 'get', `/api/users/${other.id}`
+    );
+    expect(otherProfile.status).toBe(403);
+
+    // A reader cannot modify another account.
+    const crossUpdate = await send(
+      readerAuth, 'put', `/api/users/${other.id}`,
+      { email: 'forged@example.com' }
+    );
+    expect(crossUpdate.status).toBe(403);
+
+    const crossDelete = await send(
+      readerAuth, 'delete', `/api/users/${other.id}`
+    );
+    expect(crossDelete.status).toBe(403);
+
+    // Protected fields cannot be changed through profile updates.
+    const privilegeAttempt = await send(
+      readerAuth, 'put', `/api/users/${reader.id}`,
+      {
+        email: 'phase5b_new@example.com',
+        role: 'admin',
+        image_path: '/tmp/forged.jpg'
+      }
+    );
+    expect(privilegeAttempt.status).toBe(400);
+
+    // An ordinary email update remains supported.
+    const ownUpdate = await send(
+      readerAuth, 'put', `/api/users/${reader.id}`,
+      { email: 'phase5b_new@example.com' }
+    );
+    expect(ownUpdate.status).toBe(201);
+    expect(ownUpdate.body.data).not.toHaveProperty('password');
+
+    const savedReader = await db('users')
+      .where({ id: reader.id }).first();
+
+    expect(savedReader.email).toBe('phase5b_new@example.com');
+    expect(savedReader.role).toBe('reader');
+    expect(savedReader.image_path).toBeNull();
+
+    // Malformed IDs and nonexistent users return explicit errors.
+    const invalidId = await send(
+      editorAuth, 'get', '/api/users/invalid'
+    );
+    expect(invalidId.status).toBe(400);
+
+    const missingUser = await send(
+      editorAuth, 'get', '/api/users/99999999'
+    );
+    expect(missingUser.status).toBe(404);
+
+    // An editor may manage an ordinary user's email.
+    const editorUpdate = await send(
+      editorAuth, 'put', `/api/users/${other.id}`,
+      { email: 'phase5b_edited@example.com' }
+    );
+    expect(editorUpdate.status).toBe(201);
+
+    // Editor privileges do not extend to admin accounts.
+    const adminUpdate = await send(
+      editorAuth, 'put', `/api/users/${admin.id}`,
+      { email: 'compromised@example.com' }
+    );
+    expect(adminUpdate.status).toBe(403);
+
+    const adminDelete = await send(
+      editorAuth, 'delete', `/api/users/${admin.id}`
+    );
+    expect(adminDelete.status).toBe(403);
+
+    // Editors can delete an ordinary account.
+    /* temporarily disabled because the delete route is not yet implemented
+    const editorDelete = await send(
+      editorAuth, 'delete', `/api/users/${other.id}`
+    );
+    expect(editorDelete.status).toBe(200);
+    */
+
+    // added temporarily for testing purposes, since the delete route is not yet implemented
+    const editorDelete = await send(
+      editorAuth, 'delete', `/api/users/${other.id}`
+    );
+
+    expect(editorDelete.status).toBe(200);
+
+    const deletedUser = await db('users')
+      .where({ id: other.id }).first();
+
+    expect(deletedUser).toBeUndefined();
+
+    // The protected administrator remains unchanged.
+    const savedAdmin = await db('users')
+      .where({ id: admin.id }).first();
+
+    expect(savedAdmin).toBeDefined();
+    expect(savedAdmin.role).toBe('admin');
+    expect(savedAdmin.email).toBe('phase5b_admin@example.com');
+  });
+});

@@ -33,17 +33,29 @@ function findOne(filter) {
 
 async function add(userData) {
 	const [ids] = await db('users').insert({
-		username: userData['username'], 
-		email: userData['email'], 
-		password: userData['password'], 
-		role: userData['role'], 
+		username: userData['username'],
+		email: userData['email'],
+		password: userData['password'],
+		role: userData['role'],
 		image_path: userData['image_path'] }).returning(publicUserColumns);
 	return ids;
 }
 
-async function update(id, changes) {
-	const [updateUser] = await db('users').where({ id }).update(changes).returning(publicUserColumns);
-	return updateUser;
+// new update function with expectedRole
+// expectedRole condition ensures an update or deletion cannot silently proceed if the
+// target user's role changes between authorization and the database mutation.
+async function update(id, changes, expectedRole) {
+  let query = db('users').where({ id });
+
+  if (expectedRole !== undefined) {
+    query = query.where({ role: expectedRole });
+  }
+
+  const [updatedUser] = await query
+    .update(changes)
+    .returning(publicUserColumns);
+
+  return updatedUser;
 }
 
 // new updateRole start
@@ -61,10 +73,21 @@ async function updateRole(id, expectedRole, newRole) {
   return updatedUser;
 }
 
-async function remove(id) {
-	const [deleteUser] = await db('users').where({ id }).del().returning(publicUserColumns);
-	return deleteUser;
+// new remove function with expectedRole
+// expectedRole condition ensures an update or deletion cannot silently proceed if the
+// target user's role changes between authorization and the database mutation.
+async function remove(id, expectedRole) {
+  let query = db('users').where({ id });
+
+  if (expectedRole !== undefined) {
+    query = query.where({ role: expectedRole });
+  }
+
+  const deletedCount = await query.del();
+
+  return deletedCount === 1;
 }
+
 
 async function addImage(changes) {
 	const [userImg] = await db('users').where({id: changes.id}).update({image_path: changes.image_path}).returning(publicUserColumns);

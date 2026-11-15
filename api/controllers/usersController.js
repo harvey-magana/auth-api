@@ -2,6 +2,37 @@ const Users = require('../models/usersModel');
 const nodePath = require('path');
 const { roles } = require('../utils/roles');
 
+// recommended improvement start
+
+function parseUserId(value) {
+  const text = String(value);
+
+  if (!/^[1-9]\d*$/.test(text)) {
+    return null;
+  }
+
+  const id = Number(text);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+function hasProfilePermission(actor, target, action) {
+  const validRoles = ['reader', 'moderator', 'editor', 'admin'];
+
+  if (!actor || !validRoles.includes(actor.role)) {
+    return false;
+  }
+
+  const permission = roles.can(actor.role);
+  const isOwner = Number(actor.id) === Number(target.id);
+
+  return (
+    (isOwner && permission[`${action}Own`]('profile').granted) ||
+    permission[`${action}Any`]('profile').granted
+  );
+}
+// recommended improvement end
+
+
 exports.getAllUsers = async (req, res, next) => {
 	try {
 		const users = await Users.find();
@@ -11,22 +42,160 @@ exports.getAllUsers = async (req, res, next) => {
 	}
 };
 
-// new getOneUser function start
-exports.getOneUser = async (req, res, next) => {
+
+exports.updateUser = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const data = req.user;
+    const id = parseUserId(req.params.id);
 
-    const isOwner = Number(data.id) === Number(id);
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
 
-    const permission =
-      isOwner && roles.can(data.role).readOwn('profile').granted
-        ? roles.can(data.role).readOwn('profile')
-        : roles.can(data.role).readAny('profile');
+    const [target] = await Users.findById(id);
 
-    if (!permission.granted) {
+    if (!target) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
+
+    const isOwner = Number(req.user.id) === id;
+
+    // Protect privileged accounts from cross-user edits.
+    if (target.role === 'admin' && !isOwner) {
+      return res.status(403).json({
+        message: 'Administrator profiles are protected'
+      });
+    }
+
+    if (!hasProfilePermission(req.user, target, 'update')) {
       return res.status(403).json({
         message: 'Forbidden'
+      });
+    }
+
+    // Email is the only editable profile field for now.
+    if (
+      !req.body ||
+      typeof req.body !== 'object' ||
+      Array.isArray(req.body) ||
+      Object.keys(req.body).length !== 1 ||
+      !Object.prototype.hasOwnProperty.call(req.body, 'email')
+    ) {
+      return res.status(400).json({
+        message: 'Only email updates are permitted'
+      });
+    }
+
+    if (typeof req.body.email !== 'string') {
+      return res.status(400).json({
+        message: 'Invalid email address'
+      });
+    }
+
+    const email = req.body.email.trim();
+
+    if (
+      email.length > 100 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ) {
+      return res.status(400).json({
+        message: 'Invalid email address'
+      });
+    }
+
+    const updated = await Users.update(
+      id,
+      { email },
+      target.role
+    );
+
+    if (!updated) {
+      return res.status(409).json({
+        message: 'User changed during the request. Retry.'
+      });
+    }
+
+    // Preserve the current API success status.
+    return res.status(201).json({
+      data: updated,
+      message: 'User has been updated'
+    });
+  } catch (error) {
+    if (
+      error.code === '23505' ||
+      error.code?.startsWith('SQLITE_CONSTRAINT')
+    ) {
+      return res.status(409).json({
+        message: 'Email address is already in use'
+      });
+    }
+
+    return next(error);
+  }
+};
+
+
+exports.deleteUser = async (req, res, next) => {
+  try {
+    const id = parseUserId(req.params.id);
+
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
+
+    const [target] = await Users.findById(id);
+
+    if (!target) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
+
+    // Administrator deletion requires a separate
+    // privileged account-management procedure.
+    if (target.role === 'admin') {
+      return res.status(403).json({
+        message: 'Administrator accounts cannot be deleted here'
+      });
+    }
+
+    if (!hasProfilePermission(req.user, target, 'delete')) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    const deleted = await Users.remove(id, target.role);
+
+    if (!deleted) {
+      return res.status(409).json({
+        message: 'User changed during the request. Retry.'
+      });
+    }
+
+    return res.status(200).json({
+      message: 'The user has been deleted',
+      data: null
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// recommended improvement start
+
+exports.getOneUser = async (req, res, next) => {
+  try {
+    const id = parseUserId(req.params.id);
+
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
       });
     }
 
@@ -35,6 +204,12 @@ exports.getOneUser = async (req, res, next) => {
     if (!user) {
       return res.status(404).json({
         message: 'User not found'
+      });
+    }
+
+    if (!hasProfilePermission(req.user, user, 'read')) {
+      return res.status(403).json({
+        message: 'Forbidden'
       });
     }
 
@@ -51,77 +226,7 @@ exports.getOneUser = async (req, res, next) => {
   }
 };
 
-// updated updateUser function start
-exports.updateUser = async (req, res, next) => {
-	try {
-		const { id } = req.params;
-		const data = req.user;
-		const userBody = req.body;
-
-		const permission =
-			Number(data.id) === Number(id) && roles.can(data.role).updateOwn('profile').granted
-				? roles.can(data.role).updateOwn('profile')
-				: roles.can(data.role).updateAny('profile');
-
-		if (!permission.granted) {
-			return res.status(403).json({
-				message: 'Forbidden'
-			});
-		}
-
-		if (userBody.username) {
-			return res.status(405).json({
-				message: 'You cannot update your username.'
-			});
-		}
-
-		delete userBody.password;
-		delete userBody.role;
-		delete userBody.confirm_password;
-
-		const user = await Users.update(id, userBody);
-
-		if (!user) {
-			return res.status(404).json({
-				message: 'User not found'
-			});
-		}
-
-		return res.status(201).json({
-			data: user,
-			message: 'User has been updated'
-		});
-	} catch (error) {
-		return next(error);
-	}
-};
-
-exports.deleteUser = async (req, res, next) => {
-	try {
-		const userId = req.params.id; // user id 
-		const data = req.user;
-
-		const permission = (data.id === userId && roles.can(data.role).deleteOwn('profile').granted) ? roles.can(data.role).deleteOwn('profile') : roles.can(data.role).deleteAny('profile');
-
-		if(permission.granted) {
-			const user = await Users.remove(userId);
-
-			if (user) {
-				res.status(200).json({
-					message: 'The user has been deleted...',
-					data: null
-				});
-			} else {
-				res.status(500).json({
-					message: 'Sorry, there was a problem with that last commend...'
-				});
-			}
-		}
-		next();
-	} catch (error) {
-		next(error.message);
-	}
-};
+// recommended improvement end
 
 exports.uploadImage = async (req, res, next) => {
 	try {
