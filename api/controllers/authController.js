@@ -163,26 +163,30 @@ exports.checkToken = (req, res) => {
   });
 };
 
-// to be replaced 
+// updated logout function
 exports.logout = async (req, res, next) => {
-	let sessionData = req.session;
-	try {
-		if(req.session) {
-			req.session.isLoggedIn = false;
-			req.session.user = null;
+  try {
+    await AuthSessions.revoke(
+      req.user.sid,
+      req.user.id
+    );
 
-			sessionData.destroy(err => {
-				if (err) {
-					res.status(400).json({
-						message: 'Unable to log out.'
-					});
-				}
-				res.status(200).send('Logout successful');
-			});
-		} else {
-			res.end();
-		}
-	} catch (error) {
-		next(error.message);
-	}
+    req.session.destroy((error) => {
+      if (error) {
+        return next(error);
+      }
+
+      res.clearCookie('appSession', {
+        path: '/',
+        sameSite: 'strict',
+        secure: process.env.NODE_ENV === 'production'
+      });
+
+      return res.status(200).json({
+        message: 'You are logged out.'
+      });
+    });
+  } catch (error) {
+    return next(error);
+  }
 };
