@@ -1,4 +1,5 @@
-
+// revised, The key difference is that update and delete operations retrieve the stored 
+// post owner before evaluating permissions.
 const Posts = require('../models/postsModel');
 const { roles } = require('../utils/roles');
 
