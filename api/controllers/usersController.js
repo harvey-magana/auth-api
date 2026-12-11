@@ -1,6 +1,49 @@
 const Users = require('../models/usersModel');
-const nodePath = require('path');
 const { roles } = require('../utils/roles');
+// additiona imports from refactor effort
+const sharp = require('sharp');
+
+
+const fs = require('node:fs/promises');
+
+const {
+  avatarPath,
+  storedAvatarName,
+  saveAvatar,
+  removeAvatar
+} = require('../utils/avatarStorage');
+
+
+// recommended improvement start
+
+function parseUserId(value) {
+  const text = String(value);
+
+  if (!/^[1-9]\d*$/.test(text)) {
+    return null;
+  }
+
+  const id = Number(text);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+function hasProfilePermission(actor, target, action) {
+  const validRoles = ['reader', 'moderator', 'editor', 'admin'];
+
+  if (!actor || !validRoles.includes(actor.role)) {
+    return false;
+  }
+
+  const permission = roles.can(actor.role);
+  const isOwner = Number(actor.id) === Number(target.id);
+
+  return (
+    (isOwner && permission[`${action}Own`]('profile').granted) ||
+    permission[`${action}Any`]('profile').granted
+  );
+}
+// recommended improvement end
+
 
 exports.getAllUsers = async (req, res, next) => {
 	try {
@@ -11,270 +54,611 @@ exports.getAllUsers = async (req, res, next) => {
 	}
 };
 
-exports.getOneUser = async (req, res, next) => {
-	try {
-		const { id } = req.params; // user id 
-		const data = req.user;
 
-		const permission = (data.id === id && roles.can(data.role).readOwn('profile').granted) ? roles.can(data.role).readOwn('profile') : roles.can(data.role).readAny('profile');
-		if(permission.granted) {
-			const [user] = await Users.findById(id);
-			return res.status(200).json({data: user});
-		}
-
-	} catch (error) {
-		next(error.message);
-	}
-};
-
-// updated updateUser function start
 exports.updateUser = async (req, res, next) => {
-	try {
-		const { id } = req.params;
-		const data = req.user;
-		const userBody = req.body;
+  try {
+    const id = parseUserId(req.params.id);
 
-		const permission =
-			Number(data.id) === Number(id) && roles.can(data.role).updateOwn('profile').granted
-				? roles.can(data.role).updateOwn('profile')
-				: roles.can(data.role).updateAny('profile');
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
 
-		if (!permission.granted) {
-			return res.status(403).json({
-				message: 'Forbidden'
-			});
-		}
+    const [target] = await Users.findById(id);
 
-		if (userBody.username) {
-			return res.status(405).json({
-				message: 'You cannot update your username.'
-			});
-		}
+    if (!target) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
 
-		delete userBody.password;
-		delete userBody.role;
-		delete userBody.confirm_password;
+    const isOwner = Number(req.user.id) === id;
 
-		const user = await Users.update(id, userBody);
+    // Protect privileged accounts from cross-user edits.
+    if (target.role === 'admin' && !isOwner) {
+      return res.status(403).json({
+        message: 'Administrator profiles are protected'
+      });
+    }
 
-		if (!user) {
-			return res.status(404).json({
-				message: 'User not found'
-			});
-		}
+    if (!hasProfilePermission(req.user, target, 'update')) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
 
-		return res.status(201).json({
-			data: user,
-			message: 'User has been updated'
-		});
-	} catch (error) {
-		return next(error);
-	}
+    // Email is the only editable profile field for now.
+    if (
+      !req.body ||
+      typeof req.body !== 'object' ||
+      Array.isArray(req.body) ||
+      Object.keys(req.body).length !== 1 ||
+      !Object.prototype.hasOwnProperty.call(req.body, 'email')
+    ) {
+      return res.status(400).json({
+        message: 'Only email updates are permitted'
+      });
+    }
+
+    if (typeof req.body.email !== 'string') {
+      return res.status(400).json({
+        message: 'Invalid email address'
+      });
+    }
+
+    const email = req.body.email.trim();
+
+    if (
+      email.length > 100 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ) {
+      return res.status(400).json({
+        message: 'Invalid email address'
+      });
+    }
+
+    const updated = await Users.update(
+      id,
+      { email },
+      target.role
+    );
+
+    if (!updated) {
+      return res.status(409).json({
+        message: 'User changed during the request. Retry.'
+      });
+    }
+
+    // Preserve the current API success status.
+    return res.status(201).json({
+      data: updated,
+      message: 'User has been updated'
+    });
+  } catch (error) {
+    if (
+      error.code === '23505' ||
+      error.code?.startsWith('SQLITE_CONSTRAINT')
+    ) {
+      return res.status(409).json({
+        message: 'Email address is already in use'
+      });
+    }
+
+    return next(error);
+  }
 };
-// updated updateUser function end 
 
+// new deleteUser function start
 
 exports.deleteUser = async (req, res, next) => {
-	try {
-		const userId = req.params.id; // user id 
-		const data = req.user;
+  try {
+    const id = parseUserId(req.params.id);
 
-		const permission = (data.id === userId && roles.can(data.role).deleteOwn('profile').granted) ? roles.can(data.role).deleteOwn('profile') : roles.can(data.role).deleteAny('profile');
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
 
-		if(permission.granted) {
-			const user = await Users.remove(userId);
+    const [target] = await Users.findById(id);
 
-			if (user) {
-				res.status(200).json({
-					message: 'The user has been deleted...',
-					data: null
-				});
-			} else {
-				res.status(500).json({
-					message: 'Sorry, there was a problem with that last commend...'
-				});
-			}
-		}
-		next();
-	} catch (error) {
-		next(error.message);
-	}
+    if (!target) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
+
+    if (target.role === 'admin') {
+      return res.status(403).json({
+        message: 'Administrator accounts cannot be deleted here'
+      });
+    }
+
+    if (!hasProfilePermission(req.user, target, 'delete')) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    // Only managed filenames are eligible for cleanup.
+    // Never delete an arbitrary legacy filesystem path.
+    const previousAvatar = storedAvatarName(target.image_path);
+
+    const deleted = await Users.remove(id, target.role);
+
+    if (!deleted) {
+      return res.status(409).json({
+        message: 'User changed during the request. Retry.'
+      });
+    }
+
+    let cleanupPending = false;
+
+    if (previousAvatar) {
+      try {
+        await removeAvatar(previousAvatar);
+      } catch (error) {
+        cleanupPending = true;
+        console.error('Account avatar cleanup failed:', error);
+      }
+    }
+
+    return res.status(200).json({
+      message: 'The user has been deleted',
+      data: null,
+      ...(cleanupPending ? { cleanupPending: true } : {})
+    });
+  } catch (error) {
+    return next(error);
+  }
 };
+
+
+// recommended improvement start
+
+exports.getOneUser = async (req, res, next) => {
+  try {
+    const id = parseUserId(req.params.id);
+
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
+
+    const [user] = await Users.findById(id);
+
+    if (!user) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
+
+    if (!hasProfilePermission(req.user, user, 'read')) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    return res.status(200).json({
+      data: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        role: user.role
+      }
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// recommended improvement end
+// new uploaadImage function start
 
 exports.uploadImage = async (req, res, next) => {
-	try {
-		const data = req.user;
-		let sampleFile;
-		let uploadPath;
+  const id = parseUserId(req.params.id);
 
-		if(!req.files || Object.keys(req.files).length === 0) {
-			return res.status(400).json({
-				message: 'No files were uploaded.'
-			});
-		}
+  if (!id) {
+    return res.status(400).json({
+      message: 'Invalid user ID'
+    });
+  }
 
-		sampleFile = req.files.avatar;
-		const uploadDir = nodePath.resolve(process.cwd(), 'api/uploads');
-		const originalName = nodePath.basename(sampleFile.name);
-		const safeFileName = originalName.replace(/[^a-zA-Z0-9._-]/g, '_');
-		uploadPath = nodePath.resolve(nodePath.join(uploadDir, safeFileName));
-		const extensionName = nodePath.extname(safeFileName).toLowerCase();
-		const allowedExtension = ['.png', '.jpg', '.jpeg'];
+  if (Number(req.user.id) !== id) {
+    return res.status(403).json({
+      message: 'Cannot modify another user avatar'
+    });
+  }
 
-		if(!allowedExtension.includes(extensionName)) {
-			return res.status(422).json({
-				message: 'Invalid file'
-			});
-		}
+  let savedName = null;
+  let committed = false;
 
-		if(uploadPath !== uploadDir && !uploadPath.startsWith(uploadDir + nodePath.sep)) {
-			return res.status(422).json({
-				message: 'Invalid file path'
-			});
-		}
+  try {
+    const [user] = await Users.findById(id);
 
-		const { id } = req.params; // user id 
+    if (!user) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
 
-		const permission = (data.id === id && roles.can(data.role).updateOwn('avatar').granted) ? roles.can(data.role).updateOwn('avatar') : roles.can(data.role).updateAny('avatar');
+    if (
+      !['reader', 'moderator', 'editor', 'admin']
+        .includes(req.user.role) ||
+      !roles.can(req.user.role)
+        .updateOwn('avatar').granted
+    ) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
 
-		if(permission.granted) {
-			await Users.addImage({ id: id, image_path: uploadPath });
-			sampleFile.mv(uploadPath, function(err) {
-				if(err) return res.status(500).send(err);
-	
-				return res.send('File uploaded!');
-			});
-		}
+    if (
+      !req.files ||
+      Object.keys(req.files).length !== 1 ||
+      !req.files.avatar ||
+      Array.isArray(req.files.avatar)
+    ) {
+      return res.status(400).json({
+        message: 'Exactly one avatar file is required'
+      });
+    }
 
-	} catch (error) {
-		next(error.message + '!!');
-	}
+    const file = req.files.avatar;
+    const maxBytes = 2 * 1024 * 1024;
+
+    if (
+      !Buffer.isBuffer(file.data) ||
+      file.data.length === 0 ||
+      file.data.length > maxBytes
+    ) {
+      return res.status(413).json({
+        message: 'Avatar must be 2 MB or smaller'
+      });
+    }
+
+    let processedImage;
+
+    try {
+      const image = sharp(file.data, {
+        limitInputPixels: 20_000_000,
+        failOn: 'error'
+      });
+
+      const metadata = await image.metadata();
+
+      if (
+        !['jpeg', 'png'].includes(metadata.format) ||
+        !metadata.width ||
+        !metadata.height
+      ) {
+        return res.status(422).json({
+          message: 'Only valid JPEG or PNG images are allowed'
+        });
+      }
+
+      processedImage = await image
+        .rotate()
+        .resize({
+          width: 256,
+          height: 256,
+          fit: 'inside',
+          withoutEnlargement: true
+        })
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 82 })
+        .toBuffer();
+    } catch (error) {
+      return res.status(422).json({
+        message: 'Invalid or unreadable image'
+      });
+    }
+
+    savedName = await saveAvatar(processedImage);
+
+    const updated = await Users.swapAvatar({
+      id,
+      expectedRole: user.role,
+      expectedImage: user.image_path,
+      newName: savedName
+    });
+
+    if (!updated) {
+      return res.status(409).json({
+        message: 'Avatar or account changed during upload'
+      });
+    }
+
+    committed = true;
+
+    // The database now references the replacement image.
+    // An old managed file can be safely removed.
+    const previousName = storedAvatarName(user.image_path);
+
+    if (previousName) {
+      try {
+        await removeAvatar(previousName);
+      } catch (error) {
+        // Leave the new valid reference intact.
+        // The orphaned old file requires cleanup.
+        console.error('Old avatar cleanup failed:', error);
+      }
+    }
+
+    return res.status(200).json({
+      message: 'Avatar saved successfully',
+      contentType: 'image/jpeg'
+    });
+  } catch (error) {
+    return next(error);
+  } finally {
+    // Remove a newly written file if the database
+    // update failed or the request was rejected.
+    if (savedName && !committed) {
+      try {
+        await removeAvatar(savedName);
+      } catch (error) {
+        console.error('Avatar rollback cleanup failed:', error);
+      }
+    }
+  }
 };
+
+// new uploadImage function end
+
+// new getUserImage function start
 
 exports.getUserImage = async (req, res, next) => {
-	try {
-		const { id } = req.params; // user id 
-		const data = req.user;
+  try {
+    const id = parseUserId(req.params.id);
 
-		const permission = (data.id === id && roles.can(data.role).readOwn('avatar').granted) ? roles.can(data.role).readOwn('avatar') : roles.can(data.role).readAny('avatar');
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
 
-		if(permission.granted) {
-			const [user] = await Users.findById(id);
+    const role = req.user?.role;
 
-			if(!user) {
-				return res.status(400).json({
-					message: 'Sorry, user image not found...'
-				});
-			}
-			
-			res.status(200).json({
-				id: user.id,
-				username: user.username,
-				image_path: user.image_path
-			});
-		}
-	
-	} catch (error) {
-		next(error.message);
-	}
+    if (
+      !['reader', 'moderator', 'editor', 'admin']
+        .includes(role) ||
+      !roles.can(role).readAny('avatar').granted
+    ) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    const [user] = await Users.findById(id);
+
+    if (!user) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
+
+    const name = storedAvatarName(user.image_path);
+
+    // Includes missing avatars and legacy unsafe paths.
+    if (!name) {
+      return res.status(404).json({
+        message: 'Avatar not found'
+      });
+    }
+
+    let image;
+
+    try {
+      image = await fs.readFile(avatarPath(name));
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        return res.status(404).json({
+          message: 'Avatar not found'
+        });
+      }
+
+      throw error;
+    }
+
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(200)
+      .type('jpeg')
+      .send(image);
+  } catch (error) {
+    return next(error);
+  }
 };
+
+// new getUserImage function end
+
+// new deleteImage function start
 
 exports.deleteImage = async (req, res, next) => {
-	try {
-		const id = req.params.id; // user id 
-		const data = req.user;
+  try {
+    const id = parseUserId(req.params.id);
 
-		const permission = (data.id === id && roles.can(data.role).deleteOwn('avatar').granted) ? roles.can(data.role).deleteOwn('avatar') : roles.can(data.role).deleteAny('avatar');
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
 
-		if(permission.granted) {
-			const [user] = await Users.findById(id);
+    if (Number(req.user.id) !== id) {
+      return res.status(403).json({
+        message: 'Cannot delete another user avatar'
+      });
+    }
 
-			const image = await Users.removeImage({ id: user.id, image_path: user.image_path});
+    const [user] = await Users.findById(id);
 
-			if(image) {
-				res.status(200).json({
-					message: 'image deleted.',
-					image: image
-				});
-			} else {
-				return res.status(400).json({
-					message: 'Sorry, user image not found.'
-				});
-			}
-		}
+    if (!user) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
 
-	} catch (error) {
-		next(error.message);
-	}
+    if (
+      !['reader', 'moderator', 'editor', 'admin']
+        .includes(req.user.role) ||
+      !roles.can(req.user.role)
+        .deleteOwn('avatar').granted
+    ) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    if (user.image_path == null) {
+      return res.status(404).json({
+        message: 'Avatar not found'
+      });
+    }
+
+    const cleared = await Users.swapAvatar({
+      id,
+      expectedRole: user.role,
+      expectedImage: user.image_path,
+      newName: null
+    });
+
+    if (!cleared) {
+      return res.status(409).json({
+        message: 'Avatar changed during deletion'
+      });
+    }
+
+    const name = storedAvatarName(user.image_path);
+
+    if (name) {
+      try {
+        await removeAvatar(name);
+      } catch (error) {
+        console.error('Avatar deletion cleanup failed:', error);
+
+        return res.status(200).json({
+          message: 'Avatar reference cleared',
+          cleanupPending: true
+        });
+      }
+    }
+
+    return res.status(200).json({
+      message: 'Avatar deleted successfully'
+    });
+  } catch (error) {
+    return next(error);
+  }
 };
 
-exports.upgradeUser = async (req, res, next) => {
-	try {
-		const { id } = req.params; // user id 
-		let session = req.session.verified;
-		let upgradeBody = {};
-		let [user] = await Users.findById(id);
+// recommended improvement start
 
-		if (user.id === session.id && user.role === 'reader') {
-      session.role = 'moderator';
-      upgradeBody.username = session.username;
-      upgradeBody.role = session.role;
-    } else if (user.role === 'moderator') {
-      session.role = 'editor';
-      upgradeBody.username = session.username;
-      upgradeBody.role = session.role;
-    } else {
-      console.error('This is as high as it goes, sorry...');
+const ROLE_TRANSITIONS = Object.freeze({
+  upgrade: Object.freeze({
+    reader: 'moderator',
+    moderator: 'editor'
+  }),
+  downgrade: Object.freeze({
+    editor: 'moderator',
+    moderator: 'reader'
+  })
+});
+
+async function changeUserRole(req, res, next, direction) {
+  try {
+    const rawTargetId = req.params.id;
+    const targetId = Number(rawTargetId);
+    const actorId = Number(req.user?.id);
+
+    if (
+      !/^[1-9]\d*$/.test(rawTargetId) ||
+      !Number.isSafeInteger(targetId)
+    ) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
     }
 
-    if (Object.keys(upgradeBody).length > 0) {
-      user = await Users.update(id, upgradeBody);
-      return res.status(201).json({
-				data: user,
-				message: 'Role updated...'
-			});
-    } else {
-			return res.status(400).json({
-				message: 'Empty object, nothing to upgrade.'
-			});
+    if (!Number.isSafeInteger(actorId) || actorId < 1) {
+      return res.status(401).json({
+        message: 'Invalid authenticated user'
+      });
     }
-	} catch (error) {
-		next(error + '!!!');
-	}
+
+    // Recheck the caller against current database state.
+    const [actor] = await Users.findById(actorId);
+
+    if (!actor) {
+      return res.status(401).json({
+        message: 'Authenticated user no longer exists'
+      });
+    }
+
+    if (actor.role !== 'admin') {
+      return res.status(403).json({
+        message: 'Administrator privileges required'
+      });
+    }
+
+    // Administrators cannot alter their own role.
+    if (actorId === targetId) {
+      return res.status(403).json({
+        message: 'Cannot change your own role'
+      });
+    }
+
+    const [target] = await Users.findById(targetId);
+
+    if (!target) {
+      return res.status(404).json({
+        message: 'Target user not found'
+      });
+    }
+
+    // Administrators cannot modify other administrators.
+    if (target.role === 'admin') {
+      return res.status(403).json({
+        message: 'Administrator roles cannot be changed here'
+      });
+    }
+
+    // Client-supplied role values are never trusted.
+    const nextRole = ROLE_TRANSITIONS[direction][target.role];
+
+    if (!nextRole) {
+      return res.status(409).json({
+        message: 'No valid role transition is available'
+      });
+    }
+
+    const updatedUser = await Users.updateRole(
+      targetId,
+      target.role,
+      nextRole
+    );
+
+    if (!updatedUser) {
+      return res.status(409).json({
+        message: 'Role changed during the request. Retry.'
+      });
+    }
+
+    return res.status(200).json({
+      message: 'User role updated successfully',
+      data: updatedUser
+    });
+  } catch (error) {
+    return next(error);
+  }
 }
 
-exports.downgradeUser = async (req, res, next) => {
-	try {
-		const { id } = req.params; // user id 
-		let session = req.session.verified;
-		let downgradeBody = {};
-		let [user] = await Users.findById(id);
+exports.upgradeUser = (req, res, next) => {
+  return changeUserRole(req, res, next, 'upgrade');
+};
 
-		if (user.id === session.id && user.role === 'editor') {
-			session.role = 'moderator';
-      downgradeBody.username = session.username;
-      downgradeBody.role = session.role;
-		} else if (user.role === 'moderator') {
-      session.role = 'reader';
-      downgradeBody.username = session.username;
-      downgradeBody.role = session.role;
-		} else {
-      console.error('This is as low as it goes, sorry...');
-    }
+exports.downgradeUser = (req, res, next) => {
+  return changeUserRole(req, res, next, 'downgrade');
+};
 
-		if (Object.keys(downgradeBody).length > 0) {
-			user = await Users.update(id, downgradeBody);
-			return res.status(201).json({
-				data: user,
-				message: 'Role downgrade...'
-			});
-		} else {
-			return res.status(400).json({
-				message: 'Empty object, nothing to downgrade.'
-			});
-		}
-
-	} catch (error) {
-		next(error + '!!!')
-	}
-}

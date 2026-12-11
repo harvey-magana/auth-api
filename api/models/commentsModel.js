@@ -34,12 +34,26 @@ async function update(id, changes) {
 	return comment;
 }
 
+// improved remove function to return true if deleted, false if not
 async function remove(id) {
-	const [removeComment] = await db('comments').where({id}).del().returning('*');
-	return removeComment;
+  const deletedCount = await db('comments')
+    .where({ id })
+    .del();
+
+  return deletedCount === 1;
 }
 
+// revised function
 async function findCommentById(id) {
-	return await db('comments').join('posts', 'posts.id', 'post_id').select('comments.*', 'title as post')
-		.where('commments.id', id);
+  return db('comments as c')
+    .leftJoin('posts as p', 'p.id', 'c.post_id')
+    .select(
+      'c.id',
+      'c.body',
+      'c.user_id',
+      'c.post_id',
+      'p.post_title as post'
+    )
+    .where('c.id', id)
+    .first();
 }

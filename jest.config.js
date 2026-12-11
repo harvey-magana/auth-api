@@ -7,7 +7,6 @@ module.exports = async () => {
       collectCoverage: true,
       clearMocks: true,
       verbose: true,
-      forceExit: true,
       bail: 1
   }
 };

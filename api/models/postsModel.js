@@ -36,8 +36,11 @@ async function update(id, changes) {
 	return count;
 }
 
+// improved remove function to return true if deleted, false if not
 async function remove(id) {
-	const [removePost] = await db('posts').where({ id }).del().returning('*');
-	return removePost;
-}
+  const deletedCount = await db('posts')
+    .where({ id })
+    .del();
 
+  return deletedCount === 1;
+}

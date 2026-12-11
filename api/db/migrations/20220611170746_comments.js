@@ -6,9 +6,9 @@
 	await knex.schema.hasTable('comments').then(function(exists) {
 		if (!exists) {
 			return knex.schema.createTable('comments', (table) => {
-				table.increments('id', 6).primary();
-				table.bigInteger('post_id');
-				table.bigInteger('user_id');
+				table.increments('id');
+				table.integer('post_id');
+				table.integer('user_id');
 				table.foreign('user_id')
 					.references('id')
 					.inTable('users')

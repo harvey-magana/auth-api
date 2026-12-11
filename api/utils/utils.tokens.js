@@ -1,59 +1,157 @@
+// this file has been rewritten with two new functions: 
+// First, an access token will be valid for 15 minutes
+// Second, every protected request now checks the current database role and authentication-session status.
 require('dotenv').config();
+
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const fs = require('fs');
 const path = require('path');
 
-const privateKey = fs.readFileSync(path.join(__dirname, 'keys', 'rsa.key'), 'utf8');
-const publicKey = fs.readFileSync(path.join(__dirname, 'keys', 'rsa.key.pub'), 'utf8');
+const Users = require('../models/usersModel');
+const AuthSessions = require('../models/authSessionsModel');
 
-function generateAccessToken(user) {
-	const payload = { id: user.id, username: user.username, role: user.role };
-	return jwt.sign(payload, privateKey, { expiresIn: '5h', algorithm: 'RS256' });
+const privateKey = fs.readFileSync(
+  path.join(__dirname, 'keys', 'rsa.key'),
+  'utf8'
+);
+
+const publicKey = fs.readFileSync(
+  path.join(__dirname, 'keys', 'rsa.key.pub'),
+  'utf8'
+);
+
+const ISSUER = 'auth-api';
+
+function generateAccessToken(user, sessionId) {
+  return jwt.sign(
+    {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      token_use: 'access',
+      sid: sessionId
+    },
+    privateKey,
+    {
+      algorithm: 'RS256',
+      expiresIn: '15m',
+      issuer: ISSUER,
+      audience: 'auth-api-access',
+      jwtid: crypto.randomUUID()
+    }
+  );
 }
 
-function generateRefreshToken(user) {
-	const payload = { id: user.id, username: user.username, role: user.role };
-	return jwt.sign(payload, privateKey, { expiresIn: '1d', algorithm: 'RS256' });
+function generateRefreshToken(user, sessionId) {
+  return jwt.sign(
+    {
+      id: user.id,
+      token_use: 'refresh',
+      sid: sessionId
+    },
+    privateKey,
+    {
+      algorithm: 'RS256',
+      expiresIn: '1d',
+      issuer: ISSUER,
+      audience: 'auth-api-refresh',
+      jwtid: crypto.randomUUID()
+    }
+  );
 }
 
-const verifyToken = (req, res, next) => {
-	try {
-		const authHeader = req.headers.authorization;
+function verifyTypedToken(token, purpose) {
+  const decoded = jwt.verify(token, publicKey, {
+    algorithms: ['RS256'],
+    issuer: ISSUER,
+    audience: `auth-api-${purpose}`
+  });
 
-		if (!authHeader) {
-			return res.status(401).json({
-				message: 'Authorization header required'
-			});
-		}
+  if (
+    decoded.token_use !== purpose ||
+    !Number.isSafeInteger(decoded.id) ||
+    decoded.id < 1 ||
+    typeof decoded.sid !== 'string' ||
+    !decoded.sid
+  ) {
+    throw new Error('Invalid token claims');
+  }
 
-		const [scheme, token] = authHeader.split(' ');
+  return decoded;
+}
 
-		if (scheme !== 'Bearer' || !token || token === 'undefined' || token === 'null') {
-			return res.status(401).json({
-				message: 'Valid Bearer token required'
-			});
-		}
+function verifyAccessToken(token) {
+  return verifyTypedToken(token, 'access');
+}
 
-		const decoded = jwt.verify(token, publicKey, {
-			algorithms: ['RS256']
-		});
+function verifyRefreshToken(token) {
+  return verifyTypedToken(token, 'refresh');
+}
 
-		if (req.session) {
-			req.session.verified = decoded;
-		}
+async function verifyToken(req, res, next) {
+  const match = /^Bearer ([^\s]+)$/i.exec(
+    req.headers.authorization || ''
+  );
 
-		req.user = decoded;
+  if (!match) {
+    return res.status(401).json({
+      message: 'Valid Bearer token required'
+    });
+  }
 
-		return next();
-	} catch (error) {
-		return res.status(401).json({
-			message: 'Invalid or expired token'
-		});
-	}
-};
+  let decoded;
+
+  try {
+    decoded = verifyAccessToken(match[1]);
+  } catch (error) {
+    return res.status(401).json({
+      message: 'Invalid or expired access token'
+    });
+  }
+
+  try {
+    const session = await AuthSessions.findActive(
+      decoded.sid,
+      decoded.id
+    );
+
+    if (!session) {
+      return res.status(401).json({
+        message: 'Authentication session expired or revoked'
+      });
+    }
+
+    const [user] = await Users.findById(decoded.id);
+
+    if (!user) {
+      return res.status(401).json({
+        message: 'User no longer exists'
+      });
+    }
+
+    // Use the current database role, not a stale JWT role.
+    req.user = {
+      ...decoded,
+      id: user.id,
+      username: user.username,
+      role: user.role
+    };
+
+    if (req.session) {
+      req.session.verified = req.user;
+    }
+
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+}
 
 module.exports = {
-	generateAccessToken,
-	generateRefreshToken,
-	verifyToken
+  generateAccessToken,
+  generateRefreshToken,
+  verifyAccessToken,
+  verifyRefreshToken,
+  verifyToken
 };
