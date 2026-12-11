@@ -1,6 +1,13 @@
 const Users = require('../models/usersModel');
 const nodePath = require('path');
 const { roles } = require('../utils/roles');
+// additiona imports from refactor effort 
+const sharp = require('sharp');
+
+const {
+  saveAvatar,
+  removeAvatar
+} = require('../utils/avatarStorage');
 
 // recommended improvement start
 
@@ -227,7 +234,150 @@ exports.getOneUser = async (req, res, next) => {
 };
 
 // recommended improvement end
+// new uploaadImage function start
 
+exports.uploadImage = async (req, res, next) => {
+  const id = parseUserId(req.params.id);
+
+  if (!id) {
+    return res.status(400).json({
+      message: 'Invalid user ID'
+    });
+  }
+
+  // Authorization is based on the verified JWT identity.
+  if (Number(req.user.id) !== id) {
+    return res.status(403).json({
+      message: 'Cannot modify another user avatar'
+    });
+  }
+
+  let savedName = null;
+
+  try {
+    const [user] = await Users.findById(id);
+
+    if (!user) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
+
+    if (
+      !['reader', 'moderator', 'editor', 'admin'].includes(req.user.role) ||
+      !roles.can(req.user.role).updateOwn('avatar').granted
+    ) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    // Replacement will be implemented in Pass B.
+    if (user.image_path !== null && user.image_path !== undefined) {
+      return res.status(409).json({
+        message: 'Avatar already exists'
+      });
+    }
+
+    if (
+      !req.files ||
+      Object.keys(req.files).length !== 1 ||
+      !req.files.avatar ||
+      Array.isArray(req.files.avatar)
+    ) {
+      return res.status(400).json({
+        message: 'Exactly one avatar file is required'
+      });
+    }
+
+    const file = req.files.avatar;
+    const maxBytes = 2 * 1024 * 1024;
+
+    if (
+      !Buffer.isBuffer(file.data) ||
+      file.data.length === 0 ||
+      file.data.length > maxBytes
+    ) {
+      return res.status(413).json({
+        message: 'Avatar must be 2 MB or smaller'
+      });
+    }
+
+    let processedImage;
+
+    try {
+      const image = sharp(file.data, {
+        limitInputPixels: 20_000_000,
+        failOn: 'error'
+      });
+
+      const metadata = await image.metadata();
+
+      if (
+        !['jpeg', 'png'].includes(metadata.format) ||
+        !metadata.width ||
+        !metadata.height
+      ) {
+        return res.status(422).json({
+          message: 'Only valid JPEG or PNG images are allowed'
+        });
+      }
+
+      processedImage = await image
+        .rotate()
+        .resize({
+          width: 256,
+          height: 256,
+          fit: 'inside',
+          withoutEnlargement: true
+        })
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 82 })
+        .toBuffer();
+    } catch (error) {
+      return res.status(422).json({
+        message: 'Invalid or unreadable image'
+      });
+    }
+
+    // Only the sanitized, re-encoded JPEG is stored.
+    savedName = await saveAvatar(processedImage);
+
+    const updated = await Users.addImage({
+      id,
+      image_path: savedName,
+      expectedRole: user.role
+    });
+
+    if (!updated) {
+      await removeAvatar(savedName);
+      savedName = null;
+
+      return res.status(409).json({
+        message: 'Avatar or account changed during upload'
+      });
+    }
+
+    return res.status(200).json({
+      message: 'Avatar uploaded successfully',
+      contentType: 'image/jpeg'
+    });
+  } catch (error) {
+    if (savedName) {
+      try {
+        await removeAvatar(savedName);
+      } catch (cleanupError) {
+        return next(cleanupError);
+      }
+    }
+
+    return next(error);
+  }
+};
+
+// new uploadImaage function end 
+
+// old uploadImage function start 
 exports.uploadImage = async (req, res, next) => {
 	try {
 		const data = req.user;
@@ -277,6 +427,7 @@ exports.uploadImage = async (req, res, next) => {
 		next(error.message + '!!');
 	}
 };
+// old uploadImage function end
 
 exports.getUserImage = async (req, res, next) => {
 	try {
