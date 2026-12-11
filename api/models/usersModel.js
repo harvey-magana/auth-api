@@ -88,11 +88,31 @@ async function remove(id, expectedRole) {
   return deletedCount === 1;
 }
 
+// new addImage function start
 
+async function addImage({ id, image_path, expectedRole }) {
+  const [updatedUser] = await db('users')
+    .where({
+      id,
+      role: expectedRole
+    })
+    .whereNull('image_path')
+    .update({
+      image_path: Buffer.from(image_path, 'utf8')
+    })
+    .returning(publicUserColumns);
+
+  return updatedUser;
+}
+
+// new addImage function end 
+
+// old addImage function start 
 async function addImage(changes) {
 	const [userImg] = await db('users').where({id: changes.id}).update({image_path: changes.image_path}).returning(publicUserColumns);
 	return userImg;
 }
+// old addImage function end
 
 async function findUserImage(id) {
 	return await db('users')

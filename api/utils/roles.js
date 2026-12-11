@@ -17,8 +17,8 @@ exports.roles = (() => {
     .deleteOwn('profile')
     // Avatar permissions will be reviewed in Correction #7.
     .readAny('avatar')
-    .updateAny('avatar')
-    .deleteAny('avatar');
+    .updateOwn('avatar')
+    .deleteOwn('avatar');
 
   ac.grant('moderator')
     .extend('reader')
@@ -31,10 +31,7 @@ exports.roles = (() => {
     .updateAny('comment')
     .deleteAny('comment')
     .updateAny('profile')
-    .deleteAny('profile')
-    .readAny('avatar')
-    .updateAny('avatar')
-    .deleteAny('avatar');
+    .deleteAny('profile');
 
   ac.grant('admin')
     .extend('editor');
