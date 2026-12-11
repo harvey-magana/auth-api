@@ -105,15 +105,6 @@ async function addImage({ id, image_path, expectedRole }) {
   return updatedUser;
 }
 
-// new addImage function end 
-
-// old addImage function start 
-async function addImage(changes) {
-	const [userImg] = await db('users').where({id: changes.id}).update({image_path: changes.image_path}).returning(publicUserColumns);
-	return userImg;
-}
-// old addImage function end
-
 async function findUserImage(id) {
 	return await db('users')
 		.select('id', 'image_path')
