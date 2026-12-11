@@ -377,58 +377,6 @@ exports.uploadImage = async (req, res, next) => {
 
 // new uploadImaage function end 
 
-// old uploadImage function start 
-exports.uploadImage = async (req, res, next) => {
-	try {
-		const data = req.user;
-		let sampleFile;
-		let uploadPath;
-
-		if(!req.files || Object.keys(req.files).length === 0) {
-			return res.status(400).json({
-				message: 'No files were uploaded.'
-			});
-		}
-
-		sampleFile = req.files.avatar;
-		const uploadDir = nodePath.resolve(process.cwd(), 'api/uploads');
-		const originalName = nodePath.basename(sampleFile.name);
-		const safeFileName = originalName.replace(/[^a-zA-Z0-9._-]/g, '_');
-		uploadPath = nodePath.resolve(nodePath.join(uploadDir, safeFileName));
-		const extensionName = nodePath.extname(safeFileName).toLowerCase();
-		const allowedExtension = ['.png', '.jpg', '.jpeg'];
-
-		if(!allowedExtension.includes(extensionName)) {
-			return res.status(422).json({
-				message: 'Invalid file'
-			});
-		}
-
-		if(uploadPath !== uploadDir && !uploadPath.startsWith(uploadDir + nodePath.sep)) {
-			return res.status(422).json({
-				message: 'Invalid file path'
-			});
-		}
-
-		const { id } = req.params; // user id 
-
-		const permission = (data.id === id && roles.can(data.role).updateOwn('avatar').granted) ? roles.can(data.role).updateOwn('avatar') : roles.can(data.role).updateAny('avatar');
-
-		if(permission.granted) {
-			await Users.addImage({ id: id, image_path: uploadPath });
-			sampleFile.mv(uploadPath, function(err) {
-				if(err) return res.status(500).send(err);
-	
-				return res.send('File uploaded!');
-			});
-		}
-
-	} catch (error) {
-		next(error.message + '!!');
-	}
-};
-// old uploadImage function end
-
 exports.getUserImage = async (req, res, next) => {
 	try {
 		const { id } = req.params; // user id 
