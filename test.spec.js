@@ -1404,3 +1404,468 @@ describe('avatar cleanup on account deletion', () => {
     }
   });
 });
+
+// These tests check authentication failures, invalid access tokens, missing CSRF
+// protection, malformed resource identifiers, and rejected privilege modifications.
+describe('security negative-path validation', () => {
+
+  async function authenticate() {
+    const agent = request.agent(server);
+    const csrf = await getCsrfToken(agent);
+
+    const login = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrf)
+      .send({
+        username: userPayload.username,
+        password: userPayload.password
+      });
+
+    expect(login.status).toBe(201);
+
+    return {
+      agent,
+      csrf,
+      token: login.body.data.token,
+      userId: login.body.data.id
+    };
+  }
+
+  it('rejects invalid registration, credentials and missing CSRF tokens', async () => {
+    const agent = request.agent(server);
+    const csrf = await getCsrfToken(agent);
+
+    // Registration validation must reject malformed data.
+    const invalidRegistration = await agent
+      .post('/api/auth/register')
+      .set('X-CSRF-Token', csrf)
+      .send({
+        username: 'ab',
+        email: 'not-an-email',
+        password: 'short',
+        confirm_password: 'different'
+      });
+
+    expect(invalidRegistration.status).toBe(400);
+
+    // Correctly formatted but incorrect credentials
+    // must not authenticate the caller.
+    const invalidLogin = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrf)
+      .send({
+        username: userPayload.username,
+        password: 'wrongpassword1'
+      });
+
+    expect(invalidLogin.status).toBe(401);
+    expect(invalidLogin.body).not.toHaveProperty('token');
+
+    // A state-changing request without CSRF protection
+    // must be rejected.
+    const missingCsrf = await agent
+      .post('/api/auth/login')
+      .send({
+        username: userPayload.username,
+        password: userPayload.password
+      });
+
+    expect(missingCsrf.status).toBe(403);
+  });
+
+  it('rejects requests without valid access tokens', async () => {
+    const missingToken = await request(server)
+      .get('/api/users');
+
+    expect(missingToken.status).toBe(401);
+
+    const malformedToken = await request(server)
+      .get('/api/users')
+      .set('Authorization', 'Bearer not-a-valid-jwt');
+
+    expect(malformedToken.status).toBe(401);
+
+    const unsupportedAuthorization = await request(server)
+      .get('/api/users')
+      .set('Authorization', 'Basic invalid-credentials');
+
+    expect(unsupportedAuthorization.status).toBe(401);
+  });
+
+  it('rejects invalid resource fields and malformed identifiers', async () => {
+    const { agent, csrf, token, userId } =
+      await authenticate();
+
+    const authenticated = operation =>
+      operation.set('Authorization', `Bearer ${token}`);
+
+    // Route parameters must contain valid identifiers.
+    const invalidPostId = await authenticated(
+      agent.get('/api/posts/not-a-number')
+    );
+
+    expect(invalidPostId.status).toBe(400);
+
+    const invalidCommentId = await authenticated(
+      agent.get('/api/comments/not-a-number')
+    );
+
+    expect(invalidCommentId.status).toBe(400);
+
+    // Empty post titles must fail validation.
+    const invalidPost = await authenticated(
+      agent.post(`/api/posts/${userId}`)
+    )
+      .set('X-CSRF-Token', csrf)
+      .send({
+        post_title: '',
+        post_body: 'This must not be created'
+      });
+
+    expect(invalidPost.status).toBe(400);
+
+    // Oversized comments must fail validation.
+    const invalidComment = await authenticated(
+      agent.post(`/api/comments/${userId}`)
+    )
+      .set('X-CSRF-Token', csrf)
+      .send({
+        post_id: 200,
+        body: 'x'.repeat(256)
+      });
+
+    expect(invalidComment.status).toBe(400);
+
+    // Profile updates must reject additional fields
+    // that attempt to modify privileges.
+    const invalidProfile = await authenticated(
+      agent.put(`/api/users/${userId}`)
+    )
+      .set('X-CSRF-Token', csrf)
+      .send({
+        email: 'modified@example.com',
+        role: 'admin'
+      });
+
+    expect(invalidProfile.status).toBe(400);
+
+    // Confirm privilege escalation did not occur.
+    const savedUser = await db('users')
+      .where({ id: userId })
+      .first();
+
+    expect(savedUser.role).toBe('reader');
+  });
+});
+
+
+describe('authorized post and comment operations', () => {
+  async function authenticate(username, password) {
+    const agent = request.agent(server);
+    const csrf = await getCsrfToken(agent);
+
+    const login = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrf)
+      .send({ username, password });
+
+    expect(login.status).toBe(201);
+
+    return {
+      agent,
+      csrf,
+      token: login.body.data.token,
+      userId: login.body.data.id
+    };
+  }
+
+  it('allows an owner to update and delete their own content', async () => {
+    const actor = await authenticate(
+      userPayload.username,
+      userPayload.password
+    );
+
+    let postId;
+
+    const secure = operation => operation
+      .set('Authorization', `Bearer ${actor.token}`)
+      .set('X-CSRF-Token', actor.csrf);
+
+    try {
+      const createdPost = await secure(
+        actor.agent.post(`/api/posts/${actor.userId}`)
+      ).send({
+        post_title: 'Phase 8 original post',
+        post_body: 'Original content'
+      });
+
+      expect(createdPost.status).toBe(201);
+      postId = createdPost.body.post.id;
+
+      const createdComment = await secure(
+        actor.agent.post(`/api/comments/${actor.userId}`)
+      ).send({
+        post_id: postId,
+        body: 'Original comment'
+      });
+
+      expect(createdComment.status).toBe(201);
+
+      const commentId = createdComment.body.id;
+
+      const updatedPost = await secure(
+        actor.agent.put(`/api/posts/${postId}`)
+      ).send({
+        post_title: 'Phase 8 updated post',
+        post_body: 'Updated content'
+      });
+
+      expect(updatedPost.status).toBe(200);
+
+      const savedPost = await db('posts')
+        .where({ id: postId })
+        .first();
+
+      expect(savedPost.post_title).toBe('Phase 8 updated post');
+      expect(savedPost.user_id).toBe(actor.userId);
+
+      const updatedComment = await secure(
+        actor.agent.put(`/api/comments/${commentId}`)
+      ).send({
+        body: 'Updated comment'
+      });
+
+      expect(updatedComment.status).toBe(200);
+
+      const savedComment = await db('comments')
+        .where({ id: commentId })
+        .first();
+
+      expect(savedComment.body).toBe('Updated comment');
+      expect(savedComment.user_id).toBe(actor.userId);
+
+      const deletedComment = await secure(
+        actor.agent.delete(`/api/comments/${commentId}`)
+      );
+
+      expect(deletedComment.status).toBe(200);
+
+      expect(
+        await db('comments').where({ id: commentId }).first()
+      ).toBeUndefined();
+
+      const deletedPost = await secure(
+        actor.agent.delete(`/api/posts/${postId}`)
+      );
+
+      expect(deletedPost.status).toBe(200);
+
+      expect(
+        await db('posts').where({ id: postId }).first()
+      ).toBeUndefined();
+    } finally {
+      if (postId) {
+        await db('posts').where({ id: postId }).del();
+      }
+    }
+  });
+
+  it('allows an editor to moderate another user content', async () => {
+    const password = 'password123';
+    const hash = await bcryptjs.hash(password, 10);
+
+    const fixtureUsers = [
+      'phase8_editor',
+      'phase8_target'
+    ];
+
+    try {
+      await db('users').insert([
+        {
+          username: 'phase8_editor',
+          email: 'phase8_editor@example.com',
+          password: hash,
+          role: 'editor'
+        },
+        {
+          username: 'phase8_target',
+          email: 'phase8_target@example.com',
+          password: hash,
+          role: 'reader'
+        }
+      ]);
+
+      const target = await db('users')
+        .where({ username: 'phase8_target' })
+        .first();
+
+      await db('posts').insert({
+        user_id: target.id,
+        post_title: 'Moderation target',
+        post_body: 'Original post body'
+      });
+
+      const post = await db('posts')
+        .where({
+          user_id: target.id,
+          post_title: 'Moderation target'
+        })
+        .first();
+
+      await db('comments').insert({
+        user_id: target.id,
+        post_id: post.id,
+        body: 'Moderation target comment'
+      });
+
+      const comment = await db('comments')
+        .where({
+          post_id: post.id,
+          user_id: target.id
+        })
+        .first();
+
+      const editor = await authenticate(
+        'phase8_editor',
+        password
+      );
+
+      const secure = operation => operation
+        .set('Authorization', `Bearer ${editor.token}`)
+        .set('X-CSRF-Token', editor.csrf);
+
+      const postUpdate = await secure(
+        editor.agent.put(`/api/posts/${post.id}`)
+      ).send({
+        post_title: 'Moderated post',
+        post_body: 'Reviewed by editor'
+      });
+
+      expect(postUpdate.status).toBe(200);
+
+      const commentUpdate = await secure(
+        editor.agent.put(`/api/comments/${comment.id}`)
+      ).send({
+        body: 'Moderated comment'
+      });
+
+      expect(commentUpdate.status).toBe(200);
+
+      const savedPost = await db('posts')
+        .where({ id: post.id }).first();
+
+      const savedComment = await db('comments')
+        .where({ id: comment.id }).first();
+
+      expect(savedPost.post_title).toBe('Moderated post');
+      expect(savedPost.user_id).toBe(target.id);
+      expect(savedComment.body).toBe('Moderated comment');
+      expect(savedComment.user_id).toBe(target.id);
+
+      const commentDelete = await secure(
+        editor.agent.delete(`/api/comments/${comment.id}`)
+      );
+
+      expect(commentDelete.status).toBe(200);
+
+      const postDelete = await secure(
+        editor.agent.delete(`/api/posts/${post.id}`)
+      );
+
+      expect(postDelete.status).toBe(200);
+
+      expect(
+        await db('comments').where({ id: comment.id }).first()
+      ).toBeUndefined();
+
+      expect(
+        await db('posts').where({ id: post.id }).first()
+      ).toBeUndefined();
+    } finally {
+      // Foreign-key cascades clean up remaining fixtures.
+      await db('users')
+        .whereIn('username', fixtureUsers)
+        .del();
+    }
+  });
+});
+
+
+// This test verifies three outcomes: the API accepts the authorized deletion, the database
+// removes both records, and the deleted comment can no longer be retrieved.
+describe('API post deletion cascade', () => {
+  it('deletes associated comments when the owner deletes a post', async () => {
+    const agent = request.agent(server);
+    const csrf = await getCsrfToken(agent);
+
+    const login = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrf)
+      .send({
+        username: userPayload.username,
+        password: userPayload.password
+      });
+
+    expect(login.status).toBe(201);
+
+    const { id: userId, token } = login.body.data;
+
+    const authorized = operation => operation
+      .set('Authorization', `Bearer ${token}`)
+      .set('X-CSRF-Token', csrf);
+
+    let postId;
+
+    try {
+      const createdPost = await authorized(
+        agent.post(`/api/posts/${userId}`)
+      ).send({
+        post_title: 'Cascade verification',
+        post_body: 'Testing API deletion'
+      });
+
+      expect(createdPost.status).toBe(201);
+      postId = createdPost.body.post.id;
+
+      const createdComment = await authorized(
+        agent.post(`/api/comments/${userId}`)
+      ).send({
+        post_id: postId,
+        body: 'This comment should cascade'
+      });
+
+      expect(createdComment.status).toBe(201);
+
+      const commentId = createdComment.body.id;
+
+      const deleted = await authorized(
+        agent.delete(`/api/posts/${postId}`)
+      );
+
+      expect(deleted.status).toBe(200);
+
+      const remainingPost = await db('posts')
+        .where({ id: postId })
+        .first();
+
+      const remainingComment = await db('comments')
+        .where({ id: commentId })
+        .first();
+
+      expect(remainingPost).toBeUndefined();
+      expect(remainingComment).toBeUndefined();
+
+      // The deleted comment must also be inaccessible
+      // through the API.
+      const missingComment = await authorized(
+        agent.get(`/api/comments/${commentId}`)
+      );
+
+      expect(missingComment.status).toBe(404);
+    } finally {
+      if (postId) {
+        await db('posts').where({ id: postId }).del();
+      }
+    }
+  });
+});
