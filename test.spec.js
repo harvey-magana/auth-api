@@ -11,6 +11,16 @@ const userPayload = {
 	confirm_password: 'password1'
 };
 
+const sharp = require('sharp');
+
+const {
+  avatarPath,
+  storedAvatarName,
+  removeAvatar
+} = require('./api/utils/avatarStorage');
+
+const fs = require('node:fs/promises');
+
 async function getCsrfToken(agent) {
 	const response = await agent.get('/api/csrf-token');
 
@@ -1056,5 +1066,341 @@ describe('comment foreign key integrity', () => {
       .first();
 
     expect(deletedComment).toBeUndefined();
+  });
+});
+
+
+describe('avatar upload security', () => {
+  it('enforces ownership and validates image content', async () => {
+    const user = await db('users')
+      .where({ username: userPayload.username })
+      .first();
+
+    expect(user).toBeDefined();
+
+    const agent = request.agent(server);
+    const csrf = await getCsrfToken(agent);
+
+    const login = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrf)
+      .send({
+        username: userPayload.username,
+        password: userPayload.password
+      });
+
+    expect(login.status).toBe(201);
+
+    const token = login.body.data.token;
+
+    const image = await sharp({
+      create: {
+        width: 8,
+        height: 8,
+        channels: 3,
+        background: { r: 20, g: 80, b: 140 }
+      }
+    }).png().toBuffer();
+
+    const upload = (id, data, name) => agent
+      .put(`/api/users/${id}/upload`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('X-CSRF-Token', csrf)
+      .attach('avatar', data, name);
+
+    let savedName = null;
+
+    try {
+      // Another user's avatar cannot be modified.
+      const forbidden = await upload(300, image, 'avatar.png');
+      expect(forbidden.status).toBe(403);
+
+      // A disguised text file is not a valid image.
+      const invalid = await upload(
+        user.id,
+        Buffer.from('This is not an image'),
+        'fake.png'
+      );
+
+      expect(invalid.status).toBe(422);
+
+      // Upload a real PNG; the server converts it to JPEG.
+      const valid = await upload(user.id, image, 'avatar.png');
+
+      expect(valid.status).toBe(200);
+      expect(valid.body).not.toHaveProperty('image_path');
+
+      const savedUser = await db('users')
+        .where({ id: user.id })
+        .first();
+
+      savedName = storedAvatarName(savedUser.image_path);
+
+      expect(savedName).toMatch(/^[a-f0-9]{32}\.jpg$/);
+
+      const savedBytes = await fs.readFile(
+        avatarPath(savedName)
+      );
+
+      const metadata = await sharp(savedBytes).metadata();
+
+      expect(metadata.format).toBe('jpeg');
+      expect(metadata.width).toBeLessThanOrEqual(256);
+      expect(metadata.height).toBeLessThanOrEqual(256);
+
+    } finally {
+      // Restore the fixture and remove its test-only file.
+      await db('users')
+        .where({ id: user.id })
+        .update({ image_path: null });
+
+      if (savedName) {
+        await removeAvatar(savedName);
+      }
+    }
+  });
+});
+
+// This test validates successful retrieval, actual JPEG output, replacement, cleanup of
+// old files, unauthorized deletion, and successful removal.
+describe('avatar lifecycle', () => {
+  it('retrieves, replaces and deletes managed avatars securely', async () => {
+    const user = await db('users')
+      .where({ username: userPayload.username })
+      .first();
+
+    expect(user).toBeDefined();
+
+    const agent = request.agent(server);
+    const csrf = await getCsrfToken(agent);
+
+    const login = await agent
+      .post('/api/auth/login')
+      .set('X-CSRF-Token', csrf)
+      .send({
+        username: userPayload.username,
+        password: userPayload.password
+      });
+
+    expect(login.status).toBe(201);
+
+    const token = login.body.data.token;
+    const savedNames = [];
+
+    const headers = operation => operation
+      .set('Authorization', `Bearer ${token}`)
+      .set('X-CSRF-Token', csrf);
+
+    const makeImage = (red, green, blue) =>
+      sharp({
+        create: {
+          width: 16,
+          height: 16,
+          channels: 3,
+          background: {
+            r: red,
+            g: green,
+            b: blue
+          }
+        }
+      }).png().toBuffer();
+
+    try {
+      const firstImage = await makeImage(200, 20, 20);
+      const secondImage = await makeImage(20, 20, 200);
+
+      const firstUpload = await headers(
+        agent.put(`/api/users/${user.id}/upload`)
+      ).attach('avatar', firstImage, 'first.png');
+
+      expect(firstUpload.status).toBe(200);
+
+      const firstRecord = await db('users')
+        .where({ id: user.id })
+        .first();
+
+      const firstName = storedAvatarName(firstRecord.image_path);
+
+      expect(firstName).toMatch(/^[a-f0-9]{32}\.jpg$/);
+      savedNames.push(firstName);
+
+      // The retrieval endpoint returns JPEG content.
+      const retrieved = await headers(
+        agent.get(`/api/users/${user.id}/upload`)
+      );
+
+      expect(retrieved.status).toBe(200);
+      expect(retrieved.headers['content-type'])
+        .toMatch(/^image\/jpeg/);
+      expect(retrieved.headers['cache-control'])
+        .toContain('no-store');
+
+      expect(Buffer.isBuffer(retrieved.body)).toBe(true);
+
+      const metadata = await sharp(retrieved.body).metadata();
+      expect(metadata.format).toBe('jpeg');
+
+      // Replace the first avatar with a different image.
+      const replacement = await headers(
+        agent.put(`/api/users/${user.id}/upload`)
+      ).attach('avatar', secondImage, 'second.png');
+
+      expect(replacement.status).toBe(200);
+
+      const secondRecord = await db('users')
+        .where({ id: user.id })
+        .first();
+
+      const secondName = storedAvatarName(secondRecord.image_path);
+
+      expect(secondName).toMatch(/^[a-f0-9]{32}\.jpg$/);
+      expect(secondName).not.toBe(firstName);
+
+      savedNames.push(secondName);
+
+      // The old managed file should no longer exist.
+      await expect(
+        fs.access(avatarPath(firstName))
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Other users cannot delete this user's avatar.
+      const forbidden = await headers(
+        agent.patch('/api/users/300/upload')
+      );
+
+      expect(forbidden.status).toBe(403);
+
+      // Remove the replacement avatar.
+      const deleted = await headers(
+        agent.patch(`/api/users/${user.id}/upload`)
+      );
+
+      expect(deleted.status).toBe(200);
+
+      const finalRecord = await db('users')
+        .where({ id: user.id })
+        .first();
+
+      expect(finalRecord.image_path).toBeNull();
+
+      await expect(
+        fs.access(avatarPath(secondName))
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const missing = await headers(
+        agent.get(`/api/users/${user.id}/upload`)
+      );
+
+      expect(missing.status).toBe(404);
+
+      // A legacy absolute path must never be served.
+      const legacy = await headers(
+        agent.get('/api/users/300/upload')
+      );
+
+      expect(legacy.status).toBe(404);
+
+      const unauthenticated = await request(server)
+        .get(`/api/users/${user.id}/upload`);
+
+      expect(unauthenticated.status).toBe(401);
+    } finally {
+      await db('users')
+        .where({ id: user.id })
+        .update({ image_path: null });
+
+      for (const name of savedNames) {
+        await removeAvatar(name);
+      }
+    }
+  });
+});
+
+// This test creates a temporary user, uploads a valid avatar, deletes the account, and
+// confirms both the database record and managed image file are gone.
+describe('avatar cleanup on account deletion', () => {
+  it('removes the managed avatar when an account is deleted', async () => {
+    const password = 'password123';
+    const hash = await bcryptjs.hash(password, 10);
+
+    await db('users').insert({
+      username: 'phase7_delete',
+      email: 'phase7_delete@example.com',
+      password: hash,
+      role: 'reader'
+    });
+
+    const user = await db('users')
+      .where({ username: 'phase7_delete' })
+      .first();
+
+    const agent = request.agent(server);
+    let savedName = null;
+
+    try {
+      const csrf = await getCsrfToken(agent);
+
+      const login = await agent
+        .post('/api/auth/login')
+        .set('X-CSRF-Token', csrf)
+        .send({ username: user.username, password });
+
+      expect(login.status).toBe(201);
+
+      const token = login.body.data.token;
+
+      const image = await sharp({
+        create: {
+          width: 12,
+          height: 12,
+          channels: 3,
+          background: { r: 80, g: 120, b: 180 }
+        }
+      }).png().toBuffer();
+
+      const upload = await agent
+        .put(`/api/users/${user.id}/upload`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('X-CSRF-Token', csrf)
+        .attach('avatar', image, 'avatar.png');
+
+      expect(upload.status).toBe(200);
+
+      const savedUser = await db('users')
+        .where({ id: user.id })
+        .first();
+
+      savedName = storedAvatarName(savedUser.image_path);
+
+      expect(savedName).toMatch(/^[a-f0-9]{32}\.jpg$/);
+
+      await fs.access(avatarPath(savedName));
+
+      const deletion = await agent
+        .delete(`/api/users/${user.id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('X-CSRF-Token', csrf);
+
+      expect(deletion.status).toBe(200);
+      expect(deletion.body.cleanupPending).toBeUndefined();
+
+      const deletedUser = await db('users')
+        .where({ id: user.id })
+        .first();
+
+      expect(deletedUser).toBeUndefined();
+
+      await expect(
+        fs.access(avatarPath(savedName))
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await db('users')
+        .where({ id: user.id })
+        .del();
+
+      if (savedName) {
+        await removeAvatar(savedName);
+      }
+    }
   });
 });

@@ -8,9 +8,8 @@ module.exports = {
 	update,
 	updateRole,
 	remove,
-	addImage,
 	findUserImage,
-	removeImage
+	swapAvatar
 };
 
 async function find() {
@@ -88,30 +87,39 @@ async function remove(id, expectedRole) {
   return deletedCount === 1;
 }
 
-// new addImage function start
+// new swapAvatar function
 
-async function addImage({ id, image_path, expectedRole }) {
-  const [updatedUser] = await db('users')
-    .where({
-      id,
-      role: expectedRole
-    })
-    .whereNull('image_path')
-    .update({
-      image_path: Buffer.from(image_path, 'utf8')
-    })
-    .returning(publicUserColumns);
+async function swapAvatar({
+  id,
+  expectedRole,
+  expectedImage,
+  newName
+}) {
+  let query = db('users').where({
+    id,
+    role: expectedRole
+  });
 
-  return updatedUser;
+  // Compare the stored image value as well as the role.
+  // This prevents simultaneous requests from silently
+  // overwriting one another.
+  if (expectedImage == null) {
+    query = query.whereNull('image_path');
+  } else {
+    query = query.where('image_path', expectedImage);
+  }
+
+  const count = await query.update({
+    image_path: newName == null
+      ? null
+      : Buffer.from(newName, 'utf8')
+  });
+
+  return count === 1;
 }
 
 async function findUserImage(id) {
 	return await db('users')
 		.select('id', 'image_path')
 		.where({id});
-}
-
-async function removeImage(id) {
-	const [removeImg] = await db('users').where(id).update({ image_path: null }).returning(publicUserColumns);
-	return removeImg;
 }

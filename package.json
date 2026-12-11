@@ -39,7 +39,6 @@
     "lusca": "^1.7.0",
     "pg": "^8.7.3",
     "sharp": "^0.35.6",
-    "sqlite3": "^6.0.1",
     "winston": "^3.8.1",
     "winston-daily-rotate-file": "^4.7.1"
   },
@@ -49,6 +48,7 @@
     "eslint": "^8.15.0",
     "jest": "^28.1.0",
     "nodemon": "^3.1.14",
+    "sqlite3": "^6.0.1",
     "supertest": "^6.2.3"
   }
 }

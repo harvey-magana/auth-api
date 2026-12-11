@@ -1,13 +1,18 @@
 const Users = require('../models/usersModel');
-const nodePath = require('path');
 const { roles } = require('../utils/roles');
-// additiona imports from refactor effort 
+// additiona imports from refactor effort
 const sharp = require('sharp');
 
+
+const fs = require('node:fs/promises');
+
 const {
+  avatarPath,
+  storedAvatarName,
   saveAvatar,
   removeAvatar
 } = require('../utils/avatarStorage');
+
 
 // recommended improvement start
 
@@ -144,6 +149,7 @@ exports.updateUser = async (req, res, next) => {
   }
 };
 
+// new deleteUser function start
 
 exports.deleteUser = async (req, res, next) => {
   try {
@@ -163,8 +169,6 @@ exports.deleteUser = async (req, res, next) => {
       });
     }
 
-    // Administrator deletion requires a separate
-    // privileged account-management procedure.
     if (target.role === 'admin') {
       return res.status(403).json({
         message: 'Administrator accounts cannot be deleted here'
@@ -177,6 +181,10 @@ exports.deleteUser = async (req, res, next) => {
       });
     }
 
+    // Only managed filenames are eligible for cleanup.
+    // Never delete an arbitrary legacy filesystem path.
+    const previousAvatar = storedAvatarName(target.image_path);
+
     const deleted = await Users.remove(id, target.role);
 
     if (!deleted) {
@@ -185,14 +193,27 @@ exports.deleteUser = async (req, res, next) => {
       });
     }
 
+    let cleanupPending = false;
+
+    if (previousAvatar) {
+      try {
+        await removeAvatar(previousAvatar);
+      } catch (error) {
+        cleanupPending = true;
+        console.error('Account avatar cleanup failed:', error);
+      }
+    }
+
     return res.status(200).json({
       message: 'The user has been deleted',
-      data: null
+      data: null,
+      ...(cleanupPending ? { cleanupPending: true } : {})
     });
   } catch (error) {
     return next(error);
   }
 };
+
 
 // recommended improvement start
 
@@ -245,7 +266,6 @@ exports.uploadImage = async (req, res, next) => {
     });
   }
 
-  // Authorization is based on the verified JWT identity.
   if (Number(req.user.id) !== id) {
     return res.status(403).json({
       message: 'Cannot modify another user avatar'
@@ -253,6 +273,7 @@ exports.uploadImage = async (req, res, next) => {
   }
 
   let savedName = null;
+  let committed = false;
 
   try {
     const [user] = await Users.findById(id);
@@ -264,18 +285,13 @@ exports.uploadImage = async (req, res, next) => {
     }
 
     if (
-      !['reader', 'moderator', 'editor', 'admin'].includes(req.user.role) ||
-      !roles.can(req.user.role).updateOwn('avatar').granted
+      !['reader', 'moderator', 'editor', 'admin']
+        .includes(req.user.role) ||
+      !roles.can(req.user.role)
+        .updateOwn('avatar').granted
     ) {
       return res.status(403).json({
         message: 'Forbidden'
-      });
-    }
-
-    // Replacement will be implemented in Pass B.
-    if (user.image_path !== null && user.image_path !== undefined) {
-      return res.status(409).json({
-        message: 'Avatar already exists'
       });
     }
 
@@ -340,101 +356,204 @@ exports.uploadImage = async (req, res, next) => {
       });
     }
 
-    // Only the sanitized, re-encoded JPEG is stored.
     savedName = await saveAvatar(processedImage);
 
-    const updated = await Users.addImage({
+    const updated = await Users.swapAvatar({
       id,
-      image_path: savedName,
-      expectedRole: user.role
+      expectedRole: user.role,
+      expectedImage: user.image_path,
+      newName: savedName
     });
 
     if (!updated) {
-      await removeAvatar(savedName);
-      savedName = null;
-
       return res.status(409).json({
         message: 'Avatar or account changed during upload'
       });
     }
 
-    return res.status(200).json({
-      message: 'Avatar uploaded successfully',
-      contentType: 'image/jpeg'
-    });
-  } catch (error) {
-    if (savedName) {
+    committed = true;
+
+    // The database now references the replacement image.
+    // An old managed file can be safely removed.
+    const previousName = storedAvatarName(user.image_path);
+
+    if (previousName) {
       try {
-        await removeAvatar(savedName);
-      } catch (cleanupError) {
-        return next(cleanupError);
+        await removeAvatar(previousName);
+      } catch (error) {
+        // Leave the new valid reference intact.
+        // The orphaned old file requires cleanup.
+        console.error('Old avatar cleanup failed:', error);
       }
     }
 
+    return res.status(200).json({
+      message: 'Avatar saved successfully',
+      contentType: 'image/jpeg'
+    });
+  } catch (error) {
+    return next(error);
+  } finally {
+    // Remove a newly written file if the database
+    // update failed or the request was rejected.
+    if (savedName && !committed) {
+      try {
+        await removeAvatar(savedName);
+      } catch (error) {
+        console.error('Avatar rollback cleanup failed:', error);
+      }
+    }
+  }
+};
+
+// new uploadImage function end
+
+// new getUserImage function start
+
+exports.getUserImage = async (req, res, next) => {
+  try {
+    const id = parseUserId(req.params.id);
+
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
+
+    const role = req.user?.role;
+
+    if (
+      !['reader', 'moderator', 'editor', 'admin']
+        .includes(role) ||
+      !roles.can(role).readAny('avatar').granted
+    ) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    const [user] = await Users.findById(id);
+
+    if (!user) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
+
+    const name = storedAvatarName(user.image_path);
+
+    // Includes missing avatars and legacy unsafe paths.
+    if (!name) {
+      return res.status(404).json({
+        message: 'Avatar not found'
+      });
+    }
+
+    let image;
+
+    try {
+      image = await fs.readFile(avatarPath(name));
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        return res.status(404).json({
+          message: 'Avatar not found'
+        });
+      }
+
+      throw error;
+    }
+
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(200)
+      .type('jpeg')
+      .send(image);
+  } catch (error) {
     return next(error);
   }
 };
 
-// new uploadImaage function end 
+// new getUserImage function end
 
-exports.getUserImage = async (req, res, next) => {
-	try {
-		const { id } = req.params; // user id 
-		const data = req.user;
-
-		const permission = (data.id === id && roles.can(data.role).readOwn('avatar').granted) ? roles.can(data.role).readOwn('avatar') : roles.can(data.role).readAny('avatar');
-
-		if(permission.granted) {
-			const [user] = await Users.findById(id);
-
-			if(!user) {
-				return res.status(400).json({
-					message: 'Sorry, user image not found...'
-				});
-			}
-			
-			res.status(200).json({
-				id: user.id,
-				username: user.username,
-				image_path: user.image_path
-			});
-		}
-	
-	} catch (error) {
-		next(error.message);
-	}
-};
+// new deleteImage function start
 
 exports.deleteImage = async (req, res, next) => {
-	try {
-		const id = req.params.id; // user id 
-		const data = req.user;
+  try {
+    const id = parseUserId(req.params.id);
 
-		const permission = (data.id === id && roles.can(data.role).deleteOwn('avatar').granted) ? roles.can(data.role).deleteOwn('avatar') : roles.can(data.role).deleteAny('avatar');
+    if (!id) {
+      return res.status(400).json({
+        message: 'Invalid user ID'
+      });
+    }
 
-		if(permission.granted) {
-			const [user] = await Users.findById(id);
+    if (Number(req.user.id) !== id) {
+      return res.status(403).json({
+        message: 'Cannot delete another user avatar'
+      });
+    }
 
-			const image = await Users.removeImage({ id: user.id, image_path: user.image_path});
+    const [user] = await Users.findById(id);
 
-			if(image) {
-				res.status(200).json({
-					message: 'image deleted.',
-					image: image
-				});
-			} else {
-				return res.status(400).json({
-					message: 'Sorry, user image not found.'
-				});
-			}
-		}
+    if (!user) {
+      return res.status(404).json({
+        message: 'User not found'
+      });
+    }
 
-	} catch (error) {
-		next(error.message);
-	}
+    if (
+      !['reader', 'moderator', 'editor', 'admin']
+        .includes(req.user.role) ||
+      !roles.can(req.user.role)
+        .deleteOwn('avatar').granted
+    ) {
+      return res.status(403).json({
+        message: 'Forbidden'
+      });
+    }
+
+    if (user.image_path == null) {
+      return res.status(404).json({
+        message: 'Avatar not found'
+      });
+    }
+
+    const cleared = await Users.swapAvatar({
+      id,
+      expectedRole: user.role,
+      expectedImage: user.image_path,
+      newName: null
+    });
+
+    if (!cleared) {
+      return res.status(409).json({
+        message: 'Avatar changed during deletion'
+      });
+    }
+
+    const name = storedAvatarName(user.image_path);
+
+    if (name) {
+      try {
+        await removeAvatar(name);
+      } catch (error) {
+        console.error('Avatar deletion cleanup failed:', error);
+
+        return res.status(200).json({
+          message: 'Avatar reference cleared',
+          cleanupPending: true
+        });
+      }
+    }
+
+    return res.status(200).json({
+      message: 'Avatar deleted successfully'
+    });
+  } catch (error) {
+    return next(error);
+  }
 };
 
-// recommended improvement start 
+// recommended improvement start
 
 const ROLE_TRANSITIONS = Object.freeze({
   upgrade: Object.freeze({
