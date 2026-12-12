@@ -109,7 +109,7 @@ exports.refresh = async (req, res, next) => {
 
   try {
     decoded = verifyRefreshToken(refreshToken);
-  } catch (error) {
+  } catch {
     return res.status(401).json({
       message: 'Invalid or expired refresh token'
     });

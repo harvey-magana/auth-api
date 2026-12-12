@@ -27,13 +27,16 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Generate test RSA keys
         run: |
           mkdir -p api/utils/keys
           openssl genrsa -out api/utils/keys/rsa.key 2048
           openssl rsa -in api/utils/keys/rsa.key -pubout -out api/utils/keys/rsa.key.pub
+
+      - name: Run ESLint quality checks
+        run: npm run lint:quality
 
       - name: Run tests
         run: npm test

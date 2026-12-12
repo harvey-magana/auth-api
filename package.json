@@ -13,7 +13,9 @@
   "main": "index.js",
   "scripts": {
     "test": "cross-env NODE_ENV=testing DB_ENV=testing SESSION_SECRET=test-session-secret jest --runInBand --coverage",
-    "start": "set NODE_ENV=development && nodemon"
+    "start": "node index.js",
+    "dev": "cross-env NODE_ENV=development node --watch index.js",
+    "lint:quality": "eslint api index.js jest.config.js --rule \"indent: off\" --rule \"quotes: off\" --rule \"semi: off\""
   },
   "author": "",
   "license": "ISC",
@@ -44,11 +46,15 @@
   },
   "devDependencies": {
     "@babel/preset-env": "^7.17.10",
+    "@eslint/js": "^10.0.1",
     "cross-env": "^7.0.3",
-    "eslint": "^8.15.0",
-    "jest": "^28.1.0",
-    "nodemon": "^3.1.14",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "jest": "^30.5.2",
     "sqlite3": "^6.0.1",
     "supertest": "^6.2.3"
+  },
+  "overrides": {
+    "tar": "8.1.7"
   }
 }
