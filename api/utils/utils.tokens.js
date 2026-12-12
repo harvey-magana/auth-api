@@ -104,7 +104,7 @@ async function verifyToken(req, res, next) {
 
   try {
     decoded = verifyAccessToken(match[1]);
-  } catch (error) {
+  } catch {
     return res.status(401).json({
       message: 'Invalid or expired access token'
     });

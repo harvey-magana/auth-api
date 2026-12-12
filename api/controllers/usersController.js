@@ -350,7 +350,7 @@ exports.uploadImage = async (req, res, next) => {
         .flatten({ background: '#ffffff' })
         .jpeg({ quality: 82 })
         .toBuffer();
-    } catch (error) {
+    } catch {
       return res.status(422).json({
         message: 'Invalid or unreadable image'
       });
