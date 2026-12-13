@@ -1932,3 +1932,103 @@ describe('avatar deletion concurrency', () => {
     }
   });
 });
+
+
+// Phase 2: Detect unreferenced managed avatars without deleting files.
+describe('orphan avatar detection', () => {
+  it('reports old orphan candidates while protecting active and recent files', async () => {
+    const crypto = require('node:crypto');
+    const path = require('node:path');
+    const {
+      AVATAR_DIR
+    } = require('./api/utils/avatarStorage');
+
+    const {
+      findOrphanedAvatars
+    } = require('./api/utils/avatarReconciliation');
+
+    const makeName = () =>
+      crypto.randomBytes(16).toString('hex') + '.jpg';
+
+    const activeName = makeName();
+    const orphanName = makeName();
+    const recentName = makeName();
+    const unmanagedName = 'unmanaged-avatar.txt';
+    const username = 'phase2_orphan_probe';
+
+    const managedNames = [
+      activeName,
+      orphanName,
+      recentName
+    ];
+
+    await fs.mkdir(AVATAR_DIR, { recursive: true });
+
+    try {
+      for (const name of managedNames) {
+        await fs.writeFile(
+          avatarPath(name),
+          Buffer.from('test-image-data'),
+          { flag: 'wx' }
+        );
+      }
+
+      await fs.writeFile(
+        path.join(AVATAR_DIR, unmanagedName),
+        'not a managed avatar'
+      );
+
+      // Simulate files created 48 hours ago.
+      const oldDate = new Date(
+        Date.now() - 48 * 60 * 60 * 1000
+      );
+
+      await fs.utimes(
+        avatarPath(activeName),
+        oldDate,
+        oldDate
+      );
+
+      await fs.utimes(
+        avatarPath(orphanName),
+        oldDate,
+        oldDate
+      );
+
+      // Keep one avatar referenced by an existing account.
+      await db('users').insert({
+        username,
+        email: 'phase2_orphan_probe@example.com',
+        password: await bcryptjs.hash('password123', 10),
+        role: 'reader',
+        image_path: Buffer.from(activeName, 'utf8')
+      });
+
+      const candidates = await findOrphanedAvatars({
+        minAgeMs: 24 * 60 * 60 * 1000
+      });
+
+      expect(candidates).toContain(orphanName);
+      expect(candidates).not.toContain(activeName);
+      expect(candidates).not.toContain(recentName);
+      expect(candidates).not.toContain(unmanagedName);
+
+      // Detection must not delete the orphan candidate.
+      await fs.access(avatarPath(orphanName));
+
+    } finally {
+      await db('users')
+        .where({ username })
+        .del();
+
+      for (const name of managedNames) {
+        await removeAvatar(name);
+      }
+
+      await fs.rm(
+        path.join(AVATAR_DIR, unmanagedName),
+        { force: true }
+      );
+    }
+  });
+});
