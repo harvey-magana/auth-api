@@ -1869,3 +1869,66 @@ describe('API post deletion cascade', () => {
     }
   });
 });
+
+// Phase 2: Account deletion must reject a stale avatar snapshot.
+describe('avatar deletion concurrency', () => {
+  it('rejects stale account deletion after avatar replacement', async () => {
+    const Users = require('./api/models/usersModel');
+
+    const username = 'phase2_avatar_race';
+    const originalName = 'a'.repeat(32) + '.jpg';
+    const replacementName = 'b'.repeat(32) + '.jpg';
+
+    await db('users').insert({
+      username,
+      email: 'phase2_avatar_race@example.com',
+      password: await bcryptjs.hash('password123', 10),
+      role: 'reader',
+      image_path: Buffer.from(originalName, 'utf8')
+    });
+
+    try {
+      // Account deletion reads this initial snapshot.
+      const originalUser = await db('users')
+        .where({ username })
+        .first();
+
+      expect(storedAvatarName(originalUser.image_path))
+        .toBe(originalName);
+
+      // Simulate a concurrent successful avatar replacement.
+      const replaced = await Users.swapAvatar({
+        id: originalUser.id,
+        expectedRole: originalUser.role,
+        expectedImage: originalUser.image_path,
+        newName: replacementName
+      });
+
+      expect(replaced).toBe(true);
+
+      // The deletion is based on the now-stale snapshot.
+      const deleted = await Users.remove(
+        originalUser.id,
+        originalUser.role,
+        originalUser.image_path
+      );
+
+      // The account must NOT be deleted.
+      expect(deleted).toBe(false);
+
+      const remainingUser = await db('users')
+        .where({ id: originalUser.id })
+        .first();
+
+      expect(remainingUser).toBeDefined();
+      expect(storedAvatarName(remainingUser.image_path))
+        .toBe(replacementName);
+
+    } finally {
+      // Restore the test database, even when assertions fail.
+      await db('users')
+        .where({ username })
+        .del();
+    }
+  });
+});

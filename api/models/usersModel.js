@@ -72,20 +72,34 @@ async function updateRole(id, expectedRole, newRole) {
   return updatedUser;
 }
 
-// new remove function with expectedRole
-// expectedRole condition ensures an update or deletion cannot silently proceed if the
-// target user's role changes between authorization and the database mutation.
-async function remove(id, expectedRole) {
-  let query = db('users').where({ id });
+// new remove function with expectedRole and expectedImage
+// This modification requires the database to verify three conditions before deleting the
+// account: the user ID, the expected role, and the expected avatar reference.
+async function remove(id, expectedRole, expectedImage) {
+  if (expectedRole === undefined || expectedImage === undefined) {
+    throw new TypeError(
+      'Account deletion requires role and avatar snapshot'
+    );
+  }
 
-  if (expectedRole !== undefined) {
-    query = query.where({ role: expectedRole });
+  let query = db('users').where({
+    id,
+    role: expectedRole
+  });
+
+  // Require the avatar reference to match the
+  // snapshot used when deletion was authorized.
+  if (expectedImage === null) {
+    query = query.whereNull('image_path');
+  } else {
+    query = query.where('image_path', expectedImage);
   }
 
   const deletedCount = await query.del();
 
   return deletedCount === 1;
 }
+
 
 // new swapAvatar function
 
