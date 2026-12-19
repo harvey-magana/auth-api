@@ -19,7 +19,8 @@ const DEFAULT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
  * Detection only: this function never deletes files.
  */
 async function findOrphanedAvatars({
-  minAgeMs = DEFAULT_MIN_AGE_MS
+  minAgeMs = DEFAULT_MIN_AGE_MS,
+  transaction = null
 } = {}) {
   if (!Number.isSafeInteger(minAgeMs) || minAgeMs < 0) {
     throw new RangeError(
@@ -43,7 +44,8 @@ async function findOrphanedAvatars({
   }
 
   // Collect filenames currently referenced by users.
-  const users = await db('users').select('image_path');
+  const queryDb = transaction || db;
+  const users = await queryDb('users').select('image_path');
 
   const referencedNames = new Set(
     users

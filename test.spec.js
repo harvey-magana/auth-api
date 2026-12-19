@@ -2061,3 +2061,44 @@ describe('avatar maintenance lock', () => {
     expect(operationExecuted).toBe(false);
   });
 });
+
+// This test verifies transaction selection without requiring PostgreSQL or deleting any files.
+describe('orphan reconciliation transaction support', () => {
+  it('reads avatar references through the supplied transaction', async () => {
+    const fs = require('node:fs/promises');
+
+    const {
+      AVATAR_DIR
+    } = require('./api/utils/avatarStorage');
+
+    const {
+      findOrphanedAvatars
+    } = require('./api/utils/avatarReconciliation');
+
+    // Ensure the scanner reaches its database query.
+    await fs.mkdir(AVATAR_DIR, { recursive: true });
+
+    let referenceQueryExecuted = false;
+
+    // A transaction-shaped test double lets us verify
+    // which database connection the scanner uses.
+    const transaction = table => {
+      expect(table).toBe('users');
+
+      return {
+        select: async column => {
+          expect(column).toBe('image_path');
+          referenceQueryExecuted = true;
+          return [];
+        }
+      };
+    };
+
+    const candidates = await findOrphanedAvatars({
+      transaction
+    });
+
+    expect(referenceQueryExecuted).toBe(true);
+    expect(Array.isArray(candidates)).toBe(true);
+  });
+});
