@@ -2032,3 +2032,32 @@ describe('orphan avatar detection', () => {
     }
   });
 });
+
+
+describe('avatar maintenance lock', () => {
+  const {
+    withExclusiveAvatarMaintenance
+  } = require('./api/utils/avatarMaintenanceLock');
+
+  it('requires a maintenance operation function', async () => {
+    await expect(
+      withExclusiveAvatarMaintenance()
+    ).rejects.toThrow(
+      'A maintenance operation function is required'
+    );
+  });
+
+  it('rejects SQLite maintenance without executing the operation', async () => {
+    let operationExecuted = false;
+
+    await expect(
+      withExclusiveAvatarMaintenance(async () => {
+        operationExecuted = true;
+      })
+    ).rejects.toThrow(
+      'Exclusive avatar maintenance requires PostgreSQL'
+    );
+
+    expect(operationExecuted).toBe(false);
+  });
+});
