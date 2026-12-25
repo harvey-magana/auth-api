@@ -2102,3 +2102,37 @@ describe('orphan reconciliation transaction support', () => {
     expect(Array.isArray(candidates)).toBe(true);
   });
 });
+
+
+describe('avatar cleanup safety', () => {
+  const {
+    cleanupOrphanedAvatars
+  } = require('./api/utils/avatarCleanup');
+
+  it('requires explicit offline maintenance confirmation', async () => {
+    await expect(
+      cleanupOrphanedAvatars()
+    ).rejects.toThrow(
+      'Offline maintenance confirmation is required'
+    );
+
+    // A string must not be accepted as confirmation.
+    await expect(
+      cleanupOrphanedAvatars({
+        offlineConfirmed: 'true'
+      })
+    ).rejects.toThrow(
+      'Offline maintenance confirmation is required'
+    );
+  });
+
+  it('rejects destructive cleanup in the SQLite test environment', async () => {
+    await expect(
+      cleanupOrphanedAvatars({
+        offlineConfirmed: true
+      })
+    ).rejects.toThrow(
+      'Avatar cleanup is currently development-only'
+    );
+  });
+});
