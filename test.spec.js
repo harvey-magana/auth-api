@@ -1869,3 +1869,270 @@ describe('API post deletion cascade', () => {
     }
   });
 });
+
+// Phase 2: Account deletion must reject a stale avatar snapshot.
+describe('avatar deletion concurrency', () => {
+  it('rejects stale account deletion after avatar replacement', async () => {
+    const Users = require('./api/models/usersModel');
+
+    const username = 'phase2_avatar_race';
+    const originalName = 'a'.repeat(32) + '.jpg';
+    const replacementName = 'b'.repeat(32) + '.jpg';
+
+    await db('users').insert({
+      username,
+      email: 'phase2_avatar_race@example.com',
+      password: await bcryptjs.hash('password123', 10),
+      role: 'reader',
+      image_path: Buffer.from(originalName, 'utf8')
+    });
+
+    try {
+      // Account deletion reads this initial snapshot.
+      const originalUser = await db('users')
+        .where({ username })
+        .first();
+
+      expect(storedAvatarName(originalUser.image_path))
+        .toBe(originalName);
+
+      // Simulate a concurrent successful avatar replacement.
+      const replaced = await Users.swapAvatar({
+        id: originalUser.id,
+        expectedRole: originalUser.role,
+        expectedImage: originalUser.image_path,
+        newName: replacementName
+      });
+
+      expect(replaced).toBe(true);
+
+      // The deletion is based on the now-stale snapshot.
+      const deleted = await Users.remove(
+        originalUser.id,
+        originalUser.role,
+        originalUser.image_path
+      );
+
+      // The account must NOT be deleted.
+      expect(deleted).toBe(false);
+
+      const remainingUser = await db('users')
+        .where({ id: originalUser.id })
+        .first();
+
+      expect(remainingUser).toBeDefined();
+      expect(storedAvatarName(remainingUser.image_path))
+        .toBe(replacementName);
+
+    } finally {
+      // Restore the test database, even when assertions fail.
+      await db('users')
+        .where({ username })
+        .del();
+    }
+  });
+});
+
+
+// Phase 2: Detect unreferenced managed avatars without deleting files.
+describe('orphan avatar detection', () => {
+  it('reports old orphan candidates while protecting active and recent files', async () => {
+    const crypto = require('node:crypto');
+    const path = require('node:path');
+    const {
+      AVATAR_DIR
+    } = require('./api/utils/avatarStorage');
+
+    const {
+      findOrphanedAvatars
+    } = require('./api/utils/avatarReconciliation');
+
+    const makeName = () =>
+      crypto.randomBytes(16).toString('hex') + '.jpg';
+
+    const activeName = makeName();
+    const orphanName = makeName();
+    const recentName = makeName();
+    const unmanagedName = 'unmanaged-avatar.txt';
+    const username = 'phase2_orphan_probe';
+
+    const managedNames = [
+      activeName,
+      orphanName,
+      recentName
+    ];
+
+    await fs.mkdir(AVATAR_DIR, { recursive: true });
+
+    try {
+      for (const name of managedNames) {
+        await fs.writeFile(
+          avatarPath(name),
+          Buffer.from('test-image-data'),
+          { flag: 'wx' }
+        );
+      }
+
+      await fs.writeFile(
+        path.join(AVATAR_DIR, unmanagedName),
+        'not a managed avatar'
+      );
+
+      // Simulate files created 48 hours ago.
+      const oldDate = new Date(
+        Date.now() - 48 * 60 * 60 * 1000
+      );
+
+      await fs.utimes(
+        avatarPath(activeName),
+        oldDate,
+        oldDate
+      );
+
+      await fs.utimes(
+        avatarPath(orphanName),
+        oldDate,
+        oldDate
+      );
+
+      // Keep one avatar referenced by an existing account.
+      await db('users').insert({
+        username,
+        email: 'phase2_orphan_probe@example.com',
+        password: await bcryptjs.hash('password123', 10),
+        role: 'reader',
+        image_path: Buffer.from(activeName, 'utf8')
+      });
+
+      const candidates = await findOrphanedAvatars({
+        minAgeMs: 24 * 60 * 60 * 1000
+      });
+
+      expect(candidates).toContain(orphanName);
+      expect(candidates).not.toContain(activeName);
+      expect(candidates).not.toContain(recentName);
+      expect(candidates).not.toContain(unmanagedName);
+
+      // Detection must not delete the orphan candidate.
+      await fs.access(avatarPath(orphanName));
+
+    } finally {
+      await db('users')
+        .where({ username })
+        .del();
+
+      for (const name of managedNames) {
+        await removeAvatar(name);
+      }
+
+      await fs.rm(
+        path.join(AVATAR_DIR, unmanagedName),
+        { force: true }
+      );
+    }
+  });
+});
+
+
+describe('avatar maintenance lock', () => {
+  const {
+    withExclusiveAvatarMaintenance
+  } = require('./api/utils/avatarMaintenanceLock');
+
+  it('requires a maintenance operation function', async () => {
+    await expect(
+      withExclusiveAvatarMaintenance()
+    ).rejects.toThrow(
+      'A maintenance operation function is required'
+    );
+  });
+
+  it('rejects SQLite maintenance without executing the operation', async () => {
+    let operationExecuted = false;
+
+    await expect(
+      withExclusiveAvatarMaintenance(async () => {
+        operationExecuted = true;
+      })
+    ).rejects.toThrow(
+      'Exclusive avatar maintenance requires PostgreSQL'
+    );
+
+    expect(operationExecuted).toBe(false);
+  });
+});
+
+// This test verifies transaction selection without requiring PostgreSQL or deleting any files.
+describe('orphan reconciliation transaction support', () => {
+  it('reads avatar references through the supplied transaction', async () => {
+    const fs = require('node:fs/promises');
+
+    const {
+      AVATAR_DIR
+    } = require('./api/utils/avatarStorage');
+
+    const {
+      findOrphanedAvatars
+    } = require('./api/utils/avatarReconciliation');
+
+    // Ensure the scanner reaches its database query.
+    await fs.mkdir(AVATAR_DIR, { recursive: true });
+
+    let referenceQueryExecuted = false;
+
+    // A transaction-shaped test double lets us verify
+    // which database connection the scanner uses.
+    const transaction = table => {
+      expect(table).toBe('users');
+
+      return {
+        select: async column => {
+          expect(column).toBe('image_path');
+          referenceQueryExecuted = true;
+          return [];
+        }
+      };
+    };
+
+    const candidates = await findOrphanedAvatars({
+      transaction
+    });
+
+    expect(referenceQueryExecuted).toBe(true);
+    expect(Array.isArray(candidates)).toBe(true);
+  });
+});
+
+
+describe('avatar cleanup safety', () => {
+  const {
+    cleanupOrphanedAvatars
+  } = require('./api/utils/avatarCleanup');
+
+  it('requires explicit offline maintenance confirmation', async () => {
+    await expect(
+      cleanupOrphanedAvatars()
+    ).rejects.toThrow(
+      'Offline maintenance confirmation is required'
+    );
+
+    // A string must not be accepted as confirmation.
+    await expect(
+      cleanupOrphanedAvatars({
+        offlineConfirmed: 'true'
+      })
+    ).rejects.toThrow(
+      'Offline maintenance confirmation is required'
+    );
+  });
+
+  it('rejects destructive cleanup in the SQLite test environment', async () => {
+    await expect(
+      cleanupOrphanedAvatars({
+        offlineConfirmed: true
+      })
+    ).rejects.toThrow(
+      'Avatar cleanup is currently development-only'
+    );
+  });
+});

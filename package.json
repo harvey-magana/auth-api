@@ -15,7 +15,7 @@
     "test": "cross-env NODE_ENV=testing DB_ENV=testing SESSION_SECRET=test-session-secret jest --runInBand --coverage",
     "start": "node index.js",
     "dev": "cross-env NODE_ENV=development node --watch index.js",
-    "lint:quality": "eslint api index.js jest.config.js --rule \"indent: off\" --rule \"quotes: off\" --rule \"semi: off\""
+    "lint:quality": "eslint api scripts index.js jest.config.js --rule \"indent: off\" --rule \"quotes: off\" --rule \"semi: off\""
   },
   "author": "",
   "license": "ISC",

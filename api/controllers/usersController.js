@@ -185,7 +185,12 @@ exports.deleteUser = async (req, res, next) => {
     // Never delete an arbitrary legacy filesystem path.
     const previousAvatar = storedAvatarName(target.image_path);
 
-    const deleted = await Users.remove(id, target.role);
+    // new deleted function
+    const deleted = await Users.remove(
+      id,
+      target.role,
+      target.image_path
+    );
 
     if (!deleted) {
       return res.status(409).json({
