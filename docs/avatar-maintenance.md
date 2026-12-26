@@ -86,9 +86,91 @@ Record:
 - Deleted, skipped, and failed file counts
 - Final verification outcome
 
+## Controlled Execution (Development Only)
+
+The maintenance CLI supports two modes:
+
+- `--preflight`: Read-only orphan detection.
+- `--execute`: Interactive, guarded deletion of eligible orphan avatars.
+
+Destructive execution must never be scheduled or run unattended.
+
+### Required Preparation
+
+Before using `--execute`:
+
+1. Stop every API instance and background job that can write avatars.
+2. Confirm no other process uses the selected avatar directory.
+3. Verify the intended local PostgreSQL server and database.
+4. Create and verify a recoverable PostgreSQL backup.
+5. Create and verify a separate avatar-directory backup.
+6. Confirm that the backups represent a consistent offline snapshot.
+7. Select an explicit absolute avatar directory.
+8. Select a separate, absolute maintenance report directory.
+9. Confirm the report directory has restrictive permissions
+   and is outside the avatar directory.
+10. Run `--preflight` and review the candidate count.
+
+The CLI verifies the database name, but it does not
+independently establish the PostgreSQL server identity.
+
+### Execution Command
+
+The following command is a template. Replace the example
+paths with verified development paths.
+
+    NODE_ENV=development DB_ENV=development \
+    AVATAR_UPLOAD_DIR="/absolute/path/to/avatars" \
+    AVATAR_REPORT_DIR="/absolute/path/to/reports" \
+    node scripts/avatar-cleanup.js --execute
+
+The operator must enter these exact confirmations:
+
+1. OFFLINE
+2. BACKUPS VERIFIED
+3. DELETE ORPHAN AVATARS
+
+These confirmations are operator attestations.
+They are not independent checks of shutdown or backup integrity.
+
+### Maintenance Report
+
+The command creates a JSON Lines report in AVATAR_REPORT_DIR.
+
+The report file is created with owner-only permissions (0600)
+before destructive cleanup begins.
+
+Report events include:
+
+- START: Maintenance authorization and initial candidate count.
+- COMPLETE: Cleanup finished without reported deletion failures.
+- COMPLETE_WITH_FAILURES: Cleanup finished with reported failures.
+- ERROR: Cleanup threw an error and error recording succeeded.
+
+An interrupted process might leave only a START record.
+Failure to create the report prevents cleanup from starting.
+
+Review and retain the report after each maintenance operation.
+
+### Operational Limitations
+
+- Cleanup remains restricted to development environments.
+- Only managed avatar filenames are eligible for deletion.
+- Files must be at least 24 hours old.
+- PostgreSQL maintenance locking protects database references.
+- Filesystem deletion cannot be reversed by a database rollback.
+- Filesystem races remain possible if other processes write avatars.
+- Successful CLI execution does not replace backup verification.
+
+Do not use this command for production maintenance.
+
 ## Current Availability
 
-The command-line interface currently supports only --preflight.
+Read-only preflight and manually authorized development cleanup
+are implemented.
 
-Destructive CLI execution remains disabled until implementation,
-integration testing, and operational review are completed.
+Automatic cleanup and unattended destructive execution
+remain disabled.
+
+The implementation is undergoing final regression testing
+and code review before the Phase 2 pull request.
